@@ -22,6 +22,7 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { createDevice } from './lib/device.js';
 import { GodRays } from './lib/godrays.js';
 import { loadCharacter } from './character.js';
+import { BASE } from './paths.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -112,7 +113,7 @@ async function main() {
 	const { scene, sun } = world;
 	// the player's character (character.js); without it (failed to load), first person only
 	start.textContent = 'loading the character…';
-	const here = import.meta.url.slice( 0, import.meta.url.lastIndexOf( '/' ) + 1 );
+	const here = BASE;
 	// any VRM (0.x or 1.0) can be the character: URL avatar=<name> loads models/<name>.vrm; dropping a .vrm file on
 	// the page swaps it in live
 	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : 'player';

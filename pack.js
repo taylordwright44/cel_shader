@@ -132,9 +132,11 @@ function prepare( gltf, height, { base = 0.6 } = {} ) {
 
 }
 
+import { DECODERS } from './paths.js';
+
 export async function loadPack( here ) {
 
-	const draco = new DRACOLoader().setDecoderPath( here + 'node_modules/three/examples/jsm/libs/draco/' );
+	const draco = new DRACOLoader().setDecoderPath( DECODERS + 'draco/' );
 	const loader = new GLTFLoader().setDRACOLoader( draco );
 	const get = ( name ) => loader.loadAsync( here + 'models/' + name + '.glb' );
 

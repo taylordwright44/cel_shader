@@ -20,6 +20,7 @@ import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain
 import { adoptClusters } from './meshlet-adopt.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { BASE as here, DECODERS } from './paths.js';
 
 export const SIZE = WORLD;
 export { HALF, SEA };
@@ -320,12 +321,11 @@ async function computeGrid( pool, { x0, z0, spacing, cols }, progress ) {
 // photos from ambientCG, stylized for the cel look by textures/stylize.py: bark, rock and sand are
 // grayscale detail maps (mean ½: × 2 is a multiplier around 1, so far away, where the mips average, they vanish);
 // the leaf atlas is 4 leaf clumps with alpha
-// (plain strings: Vite rewrites new URL( …, import.meta.url ) — it dropped the folder's trailing slash)
-const here = import.meta.url.slice( 0, import.meta.url.lastIndexOf( '/' ) + 1 );
+// (served from paths.js's BASE: the dev server's root, or a build's folder)
 
 async function loadTextures( renderer ) {
 
-	const loader = new KTX2Loader().setTranscoderPath( here + 'node_modules/three/examples/jsm/libs/basis/' ).detectSupport( renderer );
+	const loader = new KTX2Loader().setTranscoderPath( DECODERS + 'basis/' ).detectSupport( renderer );
 	const get = async ( name ) => {
 
 		const t = await loader.loadAsync( here + 'textures/' + name + '.ktx2' );

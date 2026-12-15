@@ -16,6 +16,11 @@ A cel-shaded, *Breath of the Wild*-style open world in the browser, on three.js 
 - **Player character:** a VRM avatar with its own toon shading (three-vrm's MToon), animated procedurally on its
   skeleton: idle, walk, run, jump and fly, hair physics, blinking. Third- or first-person camera.
 
+## Play online
+
+https://taylordwright44.github.io/cel_shader/ (a browser with WebGPU: recent Chrome or Edge). Every push to
+`main` rebuilds and republishes it (`.github/workflows/deploy.yml`).
+
 ## Run
 
 Needs a browser with WebGPU (recent Chrome/Edge).
@@ -23,6 +28,7 @@ Needs a browser with WebGPU (recent Chrome/Edge).
 ```sh
 npm install
 npm run dev        # then open http://localhost:5173/
+npm run build      # a static site in dist/ (what GitHub Pages serves)
 ```
 
 **Keys:**
