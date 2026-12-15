@@ -835,6 +835,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	};
 
+	const treesFrom = scene.children.length; // (the trees' meshes: treeMeshes, below)
 	const at = ( t, dy, scale ) => { q.setFromAxisAngle( up, t.rot ); m4.compose( v.set( t.x, t.y + dy * t.s, t.z ), q, sv.setScalar( scale * t.s ) ); };
 	if ( pack ) {
 
@@ -874,6 +875,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		instanced( kind.crown, needleM, list, ( t ) => at( t, 0, 1.05 ), needleColors ).name = 'conifer';
 
 	} );
+	// the trees and bushes (wood, leaves, shadow stand-ins), not the lanterns and bridges made with them: the menu's
+	// "trees" switch (performance tests)
+	const treeMeshes = scene.children.slice( treesFrom ).filter( ( o ) => o.isInstancedMesh && o.name !== 'lantern' && o.geometry !== pack?.bridge );
 	if ( tex ) {
 
 		// skin: the rib (or pad) shading over a green that wanders from plant to plant, pale spines on the areoles;
@@ -1153,7 +1157,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	scene.traverse( ( o ) => { if ( o.isMesh && o.receiveShadow && o.material !== outerMat ) o.material.receivedShadowNode = cardShadow.has( o.material ) ? ( ( sh ) => ( s ) => s.mul( sh ) )( cardShadow.get( o.material ) ) : terrainShadowNode; } );
 
 	return {
-		scene, sun, time, colliders, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		scene, sun, time, treeMeshes, colliders, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, terrainShadowTexture: terrainShadowRT.texture,
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },

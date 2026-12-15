@@ -639,6 +639,8 @@ async function main() {
 		{ label: 'outlines', options: onOff, get: () => uOutlines.value, set: ( i ) => { uOutlines.value = i; } },
 		{ label: 'clouds', options: onOff, get: () => ( cloudsOn.value > 0 ? 1 : 0 ), set: ( i ) => { cloudsOn.value = i; } },
 		{ label: 'lens flare', options: onOff, get: () => ( flareOn ? 1 : 0 ), set: ( i ) => { flareOn = i === 1; } },
+		{ label: 'sun shadows', options: onOff, get: () => ( sun.castShadow ? 1 : 0 ), set: ( i ) => { sun.castShadow = i === 1; } },
+		{ label: 'trees (test)', options: [ 'hidden', 'shown' ], get: () => ( world.treeMeshes[ 0 ]?.visible === false ? 0 : 1 ), set: ( i ) => { for ( const m of world.treeMeshes ) m.visible = i === 1; } },
 		{ label: 'fog', options: FOGS.map( ( f ) => f.name ), get: () => fogIndex, set: ( i ) => { fogIndex = i; applyFog(); } },
 		{ heading: 'performance (reload)' },
 		{ label: 'grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], param: 'grass', def: cfg.grass },
