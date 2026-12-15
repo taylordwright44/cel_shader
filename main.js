@@ -10,11 +10,11 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the full readout)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
-//      , . LOD threshold, P print pose, I full readout, H help
+//      , . LOD threshold, P print pose, I menu, H help
 // V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
 
 import * as THREE from 'three/webgpu';
@@ -25,6 +25,7 @@ import { GodRays } from './lib/godrays.js';
 import { loadCharacter } from './character.js';
 import { BASE } from './paths.js';
 import { isTouch, setupTouch } from './touch.js';
+import { createMenu } from './menu.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -36,7 +37,8 @@ const hud = document.getElementById( 'hud' ), help = document.getElementById( 'h
 const touch = isTouch();
 // (touch: always landscape — the game asks for it, and covers a portrait screen with "turn your phone")
 const vw = touch ? Math.max( innerWidth, innerHeight ) : innerWidth, vh = touch ? Math.min( innerWidth, innerHeight ) : innerHeight;
-const dpr = devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) );
+// (res=: a fraction of that, e.g. 0.5; the menu's Resolution)
+const dpr = devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) ) * THREE.MathUtils.clamp( num( 'res', 1 ), 0.25, 1 );
 const cfg = {
 	width: num( 'width', Math.round( vw * dpr * fit / 2 ) * 2 ),
 	height: num( 'height', Math.round( vh * dpr * fit / 2 ) * 2 ),
@@ -48,7 +50,7 @@ const cfg = {
 	grass: q.get( 'grass' ) ?? ( touch ? 'low' : 'full' ), // full, low (phones) or off: world.js
 	wind: q.get( 'wind' ) !== '0' // grass and flowers swaying
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I full readout · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I menu · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -613,10 +615,42 @@ async function main() {
 	// the clock: a click or tap does what T does (time stopped / normal / fast)
 	const cycleTime = () => { speed = ( speed + 1 ) % SPEEDS.length; };
 	document.getElementById( 'clock' ).addEventListener( 'click', ( e ) => { e.stopPropagation(); cycleTime(); } );
-	// the readout (top left): fps and CPU time only, unless expanded (I, a tap on it, or URL hud=1)
-	let hudFull = q.get( 'hud' ) === '1';
-	const toggleHud = () => { hudFull = ! hudFull; };
-	hud.addEventListener( 'click', ( e ) => { e.stopPropagation(); toggleHud(); } );
+	// the readout (top left): fps and CPU time; a tap or click on it (or I, or URL hud=1) opens the menu (menu.js):
+	// the full readout and every setting — the keys' and the phone tests' (those built at load reload the page)
+	const near = ( list, v ) => list.reduce( ( b, x, i ) => ( Math.abs( Math.log( x / v ) ) < Math.abs( Math.log( list[ b ] / v ) ) ? i : b ), 0 );
+	const FARS = [ 1000, 4000, 12000, 24000 ], HOURS = [ 6.5, 9, 12, 17.5, 19.2, 23 ];
+	const onOff = [ 'off', 'on' ];
+	const menu = createMenu( [
+		{ heading: 'view' },
+		{ label: 'camera', options: [ 'third person', 'first person' ], get: () => ( thirdPerson ? 0 : 1 ), set: ( i ) => setView( i === 0 ) },
+		{ label: 'view distance', options: [ '1 km', '4 km', '12 km', '24 km' ], get: () => near( FARS, camera.far ), set: ( i ) => { camera.far = FARS[ i ]; camera.updateProjectionMatrix(); uFar.value = camera.far; } },
+		{ label: 'fly', options: onOff, get: () => ( player.fly ? 1 : 0 ), set: ( i ) => { player.fly = i === 1; player.vy = 0; } },
+		{ heading: 'time' },
+		{ label: 'time speed', options: SPEEDS.map( ( s ) => s.name ), get: () => speed, set: ( i ) => { speed = i; } },
+		{ label: 'time of day', options: [ 'dawn', 'morning', 'noon', 'evening', 'sunset', 'night' ], get: () => HOURS.findIndex( ( h ) => Math.abs( h - hour ) < 0.05 ), set: ( i ) => { hour = HOURS[ i ]; } },
+		{ label: 'day (moon)', options: [ '◀ back', 'next ▶' ], get: () => - 1, set: ( i ) => { day += i ? 1 : - 1; } },
+		{ heading: 'effects (applied at once)' },
+		{ label: 'sun shafts', options: onOff, get: () => ( godrays.enabled ? 1 : 0 ), set: ( i ) => { godrays.enabled = i === 1; } },
+		{ label: 'ambient occlusion', options: [ 'off', 'on', 'AO only' ], get: () => aoMode, set: ( i ) => { aoMode = i; } },
+		{ label: 'outlines', options: onOff, get: () => uOutlines.value, set: ( i ) => { uOutlines.value = i; } },
+		{ label: 'clouds', options: onOff, get: () => ( cloudsOn.value > 0 ? 1 : 0 ), set: ( i ) => { cloudsOn.value = i; } },
+		{ label: 'lens flare', options: onOff, get: () => ( flareOn ? 1 : 0 ), set: ( i ) => { flareOn = i === 1; } },
+		{ label: 'fog', options: FOGS.map( ( f ) => f.name ), get: () => fogIndex, set: ( i ) => { fogIndex = i; applyFog(); } },
+		{ heading: 'performance (reload)' },
+		{ label: 'grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], param: 'grass', def: cfg.grass },
+		{ label: 'grass wind', options: onOff, values: [ '0', '1' ], param: 'wind', def: '1' },
+		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: '1' },
+		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
+		{ label: 'reset all', action: () => { location.replace( location.pathname ); }, text: 'defaults ↻' }
+	] );
+	const toggleMenu = () => {
+
+		menu.toggle();
+		if ( menu.open && document.pointerLockElement ) document.exitPointerLock(); // (to click in it)
+
+	};
+	hud.addEventListener( 'click', ( e ) => { e.stopPropagation(); toggleMenu(); } );
+	if ( q.get( 'hud' ) === '1' ) menu.toggle( true );
 	// touch screens: no pointer lock — a tap starts; the joystick, look area and buttons (touch.js)
 	if ( touch ) {
 
@@ -652,7 +686,7 @@ async function main() {
 
 			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
 			case 'KeyT': cycleTime(); break;
-			case 'KeyI': toggleHud(); break;
+			case 'KeyI': toggleMenu(); break;
 			case 'KeyM': day ++; break;
 			case 'KeyN': day --; break;
 			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
@@ -777,13 +811,14 @@ async function main() {
 			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
 			const hh = Math.floor( hour ), mm = Math.floor( ( hour - hh ) * 60 );
 			const ct = world.counts;
-			if ( ! hudFull ) hud.textContent = `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms`;
-			else hud.textContent = [
+			hud.textContent = `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms  ${ menu.open ? '✕' : '☰' }`;
+			if ( menu.open ) menu.setStats( [
 				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
 				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) } (${ SPEEDS[ speed ].name })   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
 				`view distance ${ ( camera.far / 1000 ).toFixed( camera.far < 1000 ? 2 : 1 ) } km   LOD threshold ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ ( player.y ).toFixed( 0 ) } m`,
 				`world ${ world.size / 1000 } km (terrain to ${ world.outer / 1000 } km): ${ ct.tiles } terrain tiles, ${ ( ct.terrainTris / 1e6 ).toFixed( 1 ) } M triangles at full detail   trees ${ ct.broadleaf + ct.conifer }   cacti ${ ct.cacti }   rocks ${ ct.rocks }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
-			].join( '\n' );
+			].join( '\n' ) );
+			if ( menu.open ) menu.refresh();
 
 		}
 

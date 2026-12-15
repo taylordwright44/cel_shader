@@ -37,12 +37,12 @@ npm run build      # a static site in dist/ (what GitHub Pages serves)
 - F fly (Space / C up and down).
 - `[` `]` time of day, T time speed: stopped / normal (a 24-minute day) / fast (4 minutes). The clock is at the bottom right; clicking it does what T does.
 - R sun shafts, O outlines, G fog, K ambient occlusion, U clouds, L lens flare.
-- `-` `=` view distance, P print pose, H help, I the full readout (top left; normally just fps and CPU time,
-  click it too).
+- `-` `=` view distance, P print pose, H help, I the menu (or click the readout, top left): the full readout and every setting.
 
 **Phones and tablets** (`touch.js`; force it with `?touch=1`): landscape only. Left thumb: the joystick (bottom left; it
 follows your thumb anywhere on the left half; push to the rim to run). Right side: drag to look. Buttons: jump (up while flying), fly, view. Tap the
-clock for the time speed and the readout for the details. Needs WebGPU: Chrome on Android, Safari on iOS 26+. Phones get lighter grass and no sun
+clock for the time speed, and the readout (top left) for the menu: stats and every setting, the performance
+ones included. Needs WebGPU: Chrome on Android, Safari on iOS 26+. Phones get lighter grass and no sun
 shafts (`?grass=low&godrays=0`: about half the triangles drawn; `grass=full|off`, `godrays=1`, `wind=0`,
 `ao=0`, `outlines=0`, `msaa=1` to compare).
 
@@ -57,6 +57,7 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,
 | `terrain-gen.js`, `gen-worker.js` | the heightfield and biomes, built in workers |
 | `character.js` | the player character: loading, procedural animation |
 | `touch.js` | touch controls: joystick, look, buttons |
+| `menu.js` | the settings menu (the readout opens it) |
 | `trees.js` | procedural trees (conifers; broadleaf fallback) |
 | `pack.js` | loads and prepares the GLB models |
 | `meshlet-adopt.js` | hands prebuilt clusters to the meshlet pipeline |
