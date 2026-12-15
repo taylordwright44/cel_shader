@@ -13,7 +13,7 @@
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
-//      , . LOD threshold, P print pose, H help
+//      , . LOD threshold, P print pose, I full readout, H help
 // V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
 
 import * as THREE from 'three/webgpu';
@@ -23,6 +23,7 @@ import { createDevice } from './lib/device.js';
 import { GodRays } from './lib/godrays.js';
 import { loadCharacter } from './character.js';
 import { BASE } from './paths.js';
+import { isTouch, setupTouch } from './touch.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -30,16 +31,22 @@ import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHoriz
 const q = new URLSearchParams( location.search );
 const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
 const hud = document.getElementById( 'hud' ), help = document.getElementById( 'help' ), start = document.getElementById( 'start' );
+// the render size: the window's, in device pixels (on a touch screen, CSS pixels: a phone's 2–3× would be far too
+// heavy), scaled down to fit 1920 × 1080 keeping the window's shape
+const touch = isTouch();
+// (touch: always landscape — the game asks for it, and covers a portrait screen with "turn your phone")
+const vw = touch ? Math.max( innerWidth, innerHeight ) : innerWidth, vh = touch ? Math.min( innerWidth, innerHeight ) : innerHeight;
+const dpr = touch ? 1 : devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) );
 const cfg = {
-	width: num( 'width', Math.min( 1920, Math.round( innerWidth * devicePixelRatio / 2 ) * 2 ) ),
-	height: num( 'height', Math.min( 1080, Math.round( innerHeight * devicePixelRatio / 2 ) * 2 ) ),
+	width: num( 'width', Math.round( vw * dpr * fit / 2 ) * 2 ),
+	height: num( 'height', Math.round( vh * dpr * fit / 2 ) * 2 ),
 	pipeline: q.get( 'pipeline' ) ?? 'meshlet',
 	time: num( 'time', 15.5 ), // (the afternoon: ~2 minutes of sun before it sets behind the hills at the spawn, ~17:15)
 	seed: num( 'seed', 7 ),
 	far: num( 'far', 24000 ),
 	cell: num( 'cell', 4 )
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I full readout · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -93,6 +100,13 @@ function moonAt( h, age = 0.5 ) {
 
 async function main() {
 
+	if ( ! navigator.gpu ) {
+
+		start.textContent = 'This needs WebGPU: Chrome or Edge on a computer, Chrome on Android, or Safari on iOS 26 or newer.';
+		hud.textContent = '';
+		return;
+
+	}
 	const { device } = await createDevice();
 	const renderer = new THREE.WebGPURenderer( { device, antialias: false } );
 	renderer.setPixelRatio( 1 );
@@ -549,13 +563,16 @@ async function main() {
 
 	const update = ( dt ) => {
 
-		const k = player.keys, run = k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' );
+		const k = player.keys, st = player.stick, run = k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false );
 		const speed = player.fly ? ( run ? 160 : 20 ) : 4.5 * ( run ? 2.2 : 1 );
 		let fx = 0, fz = 0;
 		if ( k.has( 'KeyW' ) ) fz -= 1; if ( k.has( 'KeyS' ) ) fz += 1; if ( k.has( 'KeyA' ) ) fx -= 1; if ( k.has( 'KeyD' ) ) fx += 1;
+		// keys: full speed; the touch joystick (touch.js): as far as it's tilted (a small dead zone)
+		let amount = fx || fz ? 1 : 0;
+		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
-		player.x += ( fx * c + fz * s ) / len * speed * dt;
-		player.z += ( - fx * s + fz * c ) / len * speed * dt;
+		player.x += ( fx * c + fz * s ) / len * speed * amount * dt;
+		player.z += ( - fx * s + fz * c ) / len * speed * amount * dt;
 		if ( ! player.fly ) collide();
 		else { const lim = world.half - 4; player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim ); }
 		const ground = groundAt( player.x, player.z, player.y );
@@ -579,11 +596,39 @@ async function main() {
 
 	// ---------------------------------------------------------------- input
 	const canvas = renderer.domElement;
-	start.textContent = 'click to walk';
+	start.textContent = touch ? 'tap to play' : 'click to walk';
 	if ( q.get( 'overlay' ) === '0' ) { start.classList.add( 'hidden' ); help.style.display = 'none'; }
 	start.addEventListener( 'click', () => canvas.requestPointerLock() );
 	canvas.addEventListener( 'click', () => canvas.requestPointerLock() );
 	document.addEventListener( 'pointerlockchange', () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas ) );
+	// the clock: a click or tap does what T does (time stopped / normal / fast)
+	const cycleTime = () => { speed = ( speed + 1 ) % SPEEDS.length; };
+	document.getElementById( 'clock' ).addEventListener( 'click', ( e ) => { e.stopPropagation(); cycleTime(); } );
+	// the readout (top left): fps and CPU time only, unless expanded (I, a tap on it, or URL hud=1)
+	let hudFull = q.get( 'hud' ) === '1';
+	const toggleHud = () => { hudFull = ! hudFull; };
+	hud.addEventListener( 'click', ( e ) => { e.stopPropagation(); toggleHud(); } );
+	// touch screens: no pointer lock — a tap starts; the joystick, look area and buttons (touch.js)
+	if ( touch ) {
+
+		help.style.display = 'none';
+		// a tap starts: full screen and locked to landscape where the browser allows it (Android Chrome; an iPhone
+		// can't lock, the rotate notice in index.html asks instead)
+		start.addEventListener( 'click', () => {
+
+			start.classList.add( 'hidden' );
+			const el = document.documentElement;
+			if ( ! document.fullscreenElement && el.requestFullscreen ) el.requestFullscreen( { navigationUI: 'hide' } ).then( () => screen.orientation?.lock?.( 'landscape' ) ).catch( () => {} );
+
+		} );
+		setupTouch( {
+			player,
+			look: ( dx, dy ) => { player.yaw -= dx * 0.006; player.pitch = THREE.MathUtils.clamp( player.pitch - dy * 0.006, - 1.5, 1.5 ); },
+			toggleView: () => setView( ! thirdPerson ),
+			toggleFly: () => { player.fly = ! player.fly; player.vy = 0; }
+		} );
+
+	}
 	document.addEventListener( 'mousemove', ( e ) => {
 
 		if ( document.pointerLockElement !== canvas ) return;
@@ -597,7 +642,8 @@ async function main() {
 		switch ( e.code ) {
 
 			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
-			case 'KeyT': speed = ( speed + 1 ) % SPEEDS.length; break;
+			case 'KeyT': cycleTime(); break;
+			case 'KeyI': toggleHud(); break;
 			case 'KeyM': day ++; break;
 			case 'KeyN': day --; break;
 			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
@@ -722,7 +768,8 @@ async function main() {
 			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
 			const hh = Math.floor( hour ), mm = Math.floor( ( hour - hh ) * 60 );
 			const ct = world.counts;
-			hud.textContent = [
+			if ( ! hudFull ) hud.textContent = `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms`;
+			else hud.textContent = [
 				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
 				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) } (${ SPEEDS[ speed ].name })   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
 				`view distance ${ ( camera.far / 1000 ).toFixed( camera.far < 1000 ? 2 : 1 ) } km   LOD threshold ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ ( player.y ).toFixed( 0 ) } m`,
@@ -752,7 +799,7 @@ async function main() {
 	// then a few whole frames, each waited for: what compileAsync doesn't reach (the shadow passes, the post chain,
 	// the terrain's shadow) compiles here, still behind the loading text
 	for ( let i = 0; i < 4; i ++ ) { frame(); await device.queue.onSubmittedWorkDone(); }
-	start.textContent = 'click to walk';
+	start.textContent = touch ? 'tap to play' : 'click to walk';
 
 	frame();
 	window.__forest = { setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
