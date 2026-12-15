@@ -118,6 +118,7 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 	};
 	const sstep = ( a, b, x ) => THREE.MathUtils.smoothstep( x, a, b );
 	let thighL = 0.42, shinL = 0.42; // (measured from the model below)
+	let height = 1; // (the whole model's scale: appearance.js)
 	const pivot = new THREE.Vector3();
 
 	/**
@@ -301,7 +302,8 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 		s.blink = Math.max( 0, s.blink - dt * 7 );
 		vrm.expressionManager?.setValue( 'blink', Math.sin( Math.min( 1, s.blink ) * Math.PI ) );
 
-		// pitched (swimming, rolling) about a point pivotH up her middle
+		// pitched (swimming, rolling) about a point pivotH up her middle (her height scale too)
+		pivotH *= height;
 		vrm.scene.rotation.set( pitch * flip, s.yaw + yaw0, 0, 'YXZ' );
 		pivot.set( 0, pivotH, 0 ).applyEuler( vrm.scene.rotation );
 		vrm.scene.position.set( p.x - pivot.x, p.y + pivotH - pivot.y, p.z - pivot.z );
@@ -324,6 +326,9 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 
 	const dispose = () => { vrm.scene.removeFromParent(); VRMUtils.deepDispose( vrm.scene ); };
 
-	return { vrm, object: vrm.scene, update, dispose, setFirstPerson, eyeHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
+	/** her size (1: as made): the model scaled, feet on the ground; the eyes' height follows */
+	const setHeight = ( k ) => { height = k; vrm.scene.scale.setScalar( k ); };
+
+	return { vrm, object: vrm.scene, update, dispose, setFirstPerson, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
 
 }

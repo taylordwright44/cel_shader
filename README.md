@@ -58,6 +58,8 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,
 | `character.js` | the player character: loading, procedural animation |
 | `touch.js` | touch controls: joystick, look, buttons |
 | `menu.js` | the settings menu (the readout opens it) |
+| `appearance.js` | the character's look at runtime: colours (texture recolour), body (bones scaled in bind space), parts |
+| `creator.js` | the character creator panel (B, or the menu): sliders, colours, parts; kept in the browser |
 | `forest.js` | the trees and bushes; on phones (or `?impostors=1`) real ones near, impostors baked at load beyond |
 | `trees.js` | procedural trees (conifers; broadleaf fallback) |
 | `pack.js` | loads and prepares the GLB models |

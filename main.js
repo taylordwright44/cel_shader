@@ -27,6 +27,8 @@ import { BASE } from './paths.js';
 import { isTouch, setupTouch } from './touch.js';
 import { createMenu } from './menu.js';
 import { runBenchmark } from './bench.js';
+import { createAppearance } from './appearance.js';
+import { createCreator } from './creator.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -52,7 +54,7 @@ const cfg = {
 	wind: q.get( 'wind' ) !== '0', // grass and flowers swaying
 	impostors: ( q.get( 'impostors' ) ?? ( touch ? '1' : '0' ) ) === '1' // far trees as impostors (forest.js): touch screens
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', 'C crouch (hold) · Z dodge roll · left click punch · right click block (hold) · swim in deep water', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I menu · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', 'C crouch (hold) · Z dodge roll · left click punch · right click block (hold) · swim in deep water', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'B character creator · P print pose · I menu · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -161,6 +163,8 @@ async function main() {
 	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : 'player';
 	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm', renderer, { light: sun } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
+	// her look (appearance.js), changed in the character creator (creator.js, B), kept in the browser
+	let creator = hero ? createCreator( { appearance: createAppearance( hero ), onClose: () => {} } ) : null;
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
 	camera.rotation.order = 'YXZ';
@@ -536,7 +540,7 @@ async function main() {
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
-	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0;
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
 	const setView = ( third ) => { thirdPerson = third && hero !== null; hero?.setFirstPerson( ! thirdPerson ); };
@@ -552,6 +556,7 @@ async function main() {
 		hero?.dispose();
 		hero = next;
 		scene.add( hero.object );
+		if ( creator ) creator.setAppearance( createAppearance( hero ) ); else creator = createCreator( { appearance: createAppearance( hero ) } );
 		EYE = hero.eyeHeight; CAM_HEIGHT = hero.eyeHeight + 0.05;
 		setView( third );
 		hero.setYaw( player.yaw + Math.PI );
@@ -726,6 +731,8 @@ async function main() {
 		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: touch ? '0.75' : '1' },
 		{ label: 'shadow detail', options: [ '4096', '2048', '1024' ], values: [ '4096', '2048', '1024' ], param: 'shadow', def: String( shadowSize ) },
 		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
+		{ heading: 'character' },
+		{ label: 'look', action: () => toggleCreator(), text: 'edit (B)' },
 		{ heading: 'benchmark' },
 		{ label: 'what costs what here', action: () => benchmark(), text: 'run (1–2 min, hold still)' },
 		{ label: 'reset all', action: () => { location.replace( location.pathname ); }, text: 'defaults ↻' }
@@ -785,6 +792,18 @@ async function main() {
 		benching = false;
 
 	};
+	// the creator: the camera turns to face her (third person), the mouse is freed to use the panel
+	const toggleCreator = ( v ) => {
+
+		if ( ! creator ) return;
+		creator.toggle( v );
+		if ( ! creator.open ) return;
+		menu.toggle( false );
+		if ( document.pointerLockElement ) document.exitPointerLock();
+		setView( true );
+		player.yaw = hero.yaw; player.pitch = - 0.02;
+
+	};
 	const toggleMenu = () => {
 
 		menu.toggle();
@@ -829,6 +848,7 @@ async function main() {
 
 			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
+			case 'KeyB': toggleCreator(); break;
 			case 'KeyT': cycleTime(); break;
 			case 'KeyI': toggleMenu(); break;
 			case 'KeyM': day ++; break;
@@ -855,19 +875,23 @@ async function main() {
 	// ---------------------------------------------------------------- frame
 	const frame = () => {
 
+		if ( hero ) { EYE = hero.eyeHeight; CAM_HEIGHT = EYE + 0.05; } // (her height: the creator)
 		if ( thirdPerson ) {
 
 			const pitch = THREE.MathUtils.clamp( player.pitch - CAM_TILT, - 1.25, 0.9 ), cp = Math.cos( pitch );
 			const fx = - Math.sin( player.yaw ) * cp, fy = Math.sin( pitch ), fz = - Math.cos( player.yaw ) * cp;
 			// (swimming: aimed higher than her head, just over the water — room for the camera above the surface)
 			camLift += ( ( player.swim ? Math.max( 0, SEA + 0.85 - ( player.y + CAM_HEIGHT ) ) : 0 ) - camLift ) * ( 1 - Math.exp( - 4 * frameDt ) );
-			const tx = player.x, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift, tz = player.z;
-			let d = CAM_DIST;
+			// (the creator open: in close, on her middle)
+			camClose += ( ( creator?.open ? 1 : 0 ) - camClose ) * ( 1 - Math.exp( - 5 * frameDt ) );
+			const want = CAM_DIST - 1.5 * camClose;
+			const tx = player.x, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5, tz = player.z;
+			let d = want;
 			for ( let i = 1; i <= 24; i ++ ) {
 
-				const t = CAM_DIST * i / 24;
+				const t = want * i / 24;
 				// (above the ground, and above the water: its surface is seen from above only — under it, she'd swim in the sky)
-				if ( Math.max( groundAt( tx - fx * t, tz - fz * t ) + 0.4, SEA + 0.3 ) > ty - fy * t ) { d = Math.max( 0.7, t - CAM_DIST / 24 ); break; }
+				if ( Math.max( groundAt( tx - fx * t, tz - fz * t ) + 0.4, SEA + 0.3 ) > ty - fy * t ) { d = Math.max( 0.7, t - want / 24 ); break; }
 
 			}
 			camDist = d < camDist ? d : camDist + ( d - camDist ) * ( 1 - Math.exp( - 4 * frameDt ) ); // in at once, out gently
