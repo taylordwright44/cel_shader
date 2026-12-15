@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  thin= (grass thins past this many m; default 10, low 7)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  thin= (grass thins past this many m; default 10, low 7)  treeRing= (real trees this many 48 m chunks out; default 3, then impostors)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -127,7 +127,7 @@ async function main() {
 	start.textContent = 'generating the world…';
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
+	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose

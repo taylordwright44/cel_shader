@@ -18,6 +18,7 @@ import { createRockGeometry } from './lib/rock.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain-gen.js';
 import { adoptClusters } from './meshlet-adopt.js';
+import { createForest } from './forest.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { BASE as here, DECODERS } from './paths.js';
@@ -373,7 +374,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, viewHeight = 1080, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -835,7 +836,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	};
 
-	const treesFrom = scene.children.length; // (the trees' meshes: treeMeshes, below)
+	const forestKinds = []; // (the trees and bushes, for forest.js)
 	const at = ( t, dy, scale ) => { q.setFromAxisAngle( up, t.rot ); m4.compose( v.set( t.x, t.y + dy * t.s, t.z ), q, sv.setScalar( scale * t.s ) ); };
 	if ( pack ) {
 
@@ -843,41 +844,36 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const woodM = { bark: paintedM( tex.sgBark ), birch: paintedM( tex.sgBirch ) };
 		const maskOf = { leaf: tex.sgLeaf, birchleaf: tex.sgBirchleaf, bushleaf: tex.sgBushleaf };
 		const birchColors = [ new THREE.Color( 0x8fbf4a ), new THREE.Color( 0x7cb045 ), new THREE.Color( 0xa3c552 ) ];
-		pack.trees.forEach( ( kind, k ) => {
-
-			const list = broad.filter( ( t, i ) => i % pack.trees.length === k );
-			instanced( kind.wood, woodM[ kind.bark ], list, ( t ) => at( t, 0, 1 ) );
-			instanced( kind.leaves, cardMaterial( maskOf[ kind.leaf ], kind.height ), list, ( t ) => at( t, 0, 1 ), kind.leaf === 'birchleaf' ? birchColors : leafColors, { cast: false } ).name = 'broadleaf';
-			instanced( kind.shadow, shadowM, list, ( t ) => at( t, 0, 1 ), null, { shadowOnly: true } );
-
-		} );
-		pack.bushes.forEach( ( kind, k ) => {
-
-			const list = bushes.filter( ( t ) => t.kind === k );
-			if ( kind.wood ) instanced( kind.wood, woodM.bark, list, ( t ) => at( t, - 0.1, 1 ) );
-			instanced( kind.leaves, cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02 } ), list, ( t ) => at( t, - 0.1, 1 ), leafColors ).name = 'bush';
-
-		} );
+		pack.trees.forEach( ( kind, k ) => forestKinds.push( {
+			name: 'broadleaf', list: broad.filter( ( t, i ) => i % pack.trees.length === k ),
+			parts: [
+				{ geo: kind.wood, mat: woodM[ kind.bark ] },
+				{ geo: kind.leaves, mat: cardMaterial( maskOf[ kind.leaf ], kind.height ), colors: kind.leaf === 'birchleaf' ? birchColors : leafColors, leaf: true, cutout: true, cast: false },
+				{ geo: kind.shadow, mat: shadowM, shadowOnly: true }
+			]
+		} ) );
+		pack.bushes.forEach( ( kind, k ) => forestKinds.push( {
+			name: 'bush', list: bushes.filter( ( t ) => t.kind === k ), dy: - 0.1, impostor: false,
+			parts: [
+				...( kind.wood ? [ { geo: kind.wood, mat: woodM.bark } ] : [] ),
+				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02 } ), colors: leafColors, leaf: true, cutout: true }
+			]
+		} ) );
 		instanced( pack.lantern, paintedM( tex.sgLantern, 0.3 ), lanterns, ( t ) => at( t, - 0.05, 1 ) ).name = 'lantern';
 		instanced( pack.bridge, paintedM( tex.sgBridge, 0.3 ), bridges, ( t ) => { q.setFromAxisAngle( up, t.rot ).multiply( qx.setFromAxisAngle( xAxis, t.pitch ) ); m4.compose( v.set( t.x, t.y, t.z ), q, sv.set( t.hs, t.hs, t.len ) ); } ).name = 'bridge';
 
-	} else broadKinds.forEach( ( kind, k ) => {
-
-		const list = broad.filter( ( t, i ) => i % broadKinds.length === k );
-		instanced( kind.wood, barkM, list, ( t ) => at( t, 0, 1 ) );
-		instanced( kind.crown, leafM, list, ( t ) => at( t, 0, 1 ), leafColors ).name = 'broadleaf';
-
-	} );
-	coniferKinds.forEach( ( kind, k ) => {
-
-		const list = conifer.filter( ( t, i ) => i % coniferKinds.length === k );
-		instanced( kind.wood, barkM, list, ( t ) => at( t, 0, 1.05 ) );
-		instanced( kind.crown, needleM, list, ( t ) => at( t, 0, 1.05 ), needleColors ).name = 'conifer';
-
-	} );
-	// the trees and bushes (wood, leaves, shadow stand-ins), not the lanterns and bridges made with them: the menu's
-	// "trees" switch (performance tests)
-	const treeMeshes = scene.children.slice( treesFrom ).filter( ( o ) => o.isInstancedMesh && o.name !== 'lantern' && o.geometry !== pack?.bridge );
+	} else broadKinds.forEach( ( kind, k ) => forestKinds.push( {
+		name: 'broadleaf', list: broad.filter( ( t, i ) => i % broadKinds.length === k ),
+		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: leafM, colors: leafColors, leaf: true } ]
+	} ) );
+	coniferKinds.forEach( ( kind, k ) => forestKinds.push( {
+		name: 'conifer', list: conifer.filter( ( t, i ) => i % coniferKinds.length === k ), scale: 1.05,
+		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: needleM, colors: needleColors, leaf: true } ]
+	} ) );
+	// near: the real trees in a ring around the player; far: impostors (forest.js)
+	const forest = createForest( { renderer, scene, kinds: forestKinds, half: HALF, ring: treeRing, gradientMap: GRADIENT, rim } );
+	// the trees and bushes (wood, leaves, shadow stand-ins, the impostors): the menu's "trees" switch (performance tests)
+	const treeMeshes = [ ...forest.meshes, ...forest.cards ];
 	if ( tex ) {
 
 		// skin: the rib (or pad) shading over a green that wanders from plant to plant, pale spines on the areoles;
@@ -1085,6 +1081,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const update = ( pos ) => {
 
 		uEye.value.copy( pos );
+		forest.update( pos, 68, viewHeight ); // (the trees' ring and impostors: every frame, it returns early)
 		const cx = Math.floor( pos.x / GCH ), cz = Math.floor( pos.z / GCH ), key = cx + ',' + cz;
 		if ( key === lastChunk ) return;
 		lastChunk = key;
@@ -1157,7 +1154,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	scene.traverse( ( o ) => { if ( o.isMesh && o.receiveShadow && o.material !== outerMat ) o.material.receivedShadowNode = cardShadow.has( o.material ) ? ( ( sh ) => ( s ) => s.mul( sh ) )( cardShadow.get( o.material ) ) : terrainShadowNode; } );
 
 	return {
-		scene, sun, time, treeMeshes, colliders, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		scene, sun, time, treeMeshes, forest, colliders, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, terrainShadowTexture: terrainShadowRT.texture,
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },
