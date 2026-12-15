@@ -161,7 +161,8 @@ async function main() {
 	// any VRM (0.x or 1.0) can be the character: URL avatar=<name> loads models/<name>.vrm; dropping a .vrm file on
 	// the page swaps it in live
 	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : 'player';
-	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm', renderer, { light: sun } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+	const toon = q.get( 'toon' ) !== '0'; // (toon=0: the character's shading as made — toonshade.js off)
+	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm', renderer, { light: sun, toon } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 	// her look (appearance.js), changed in the character creator (creator.js, B), kept in the browser
 	let creator = hero ? createCreator( { appearance: createAppearance( hero ), onClose: () => {} } ) : null;
@@ -550,7 +551,7 @@ async function main() {
 	// fits the new one's eyes. Resolves to whether it worked
 	const setCharacter = async ( url ) => {
 
-		const next = await loadCharacter( url, renderer, { light: sun } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+		const next = await loadCharacter( url, renderer, { light: sun, toon } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 		if ( ! next ) return false;
 		const third = hero === null || thirdPerson;
 		hero?.dispose();

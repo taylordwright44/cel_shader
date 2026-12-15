@@ -14,6 +14,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { DECODERS } from './paths.js';
+import { enhanceShading } from './toonshade.js';
 import { uniform, positionWorld } from 'three/tsl';
 import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
@@ -39,7 +40,7 @@ const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a 
 // compressed format; one transcoder for every character loaded
 let ktx2 = null;
 
-export async function loadCharacter( url, renderer, { light = null } = {} ) {
+export async function loadCharacter( url, renderer, { light = null, toon = true } = {} ) {
 
 	const loader = new GLTFLoader();
 	if ( renderer ) loader.setKTX2Loader( ktx2 ??= new KTX2Loader().setTranscoderPath( DECODERS + 'basis/' ).detectSupport( renderer ) );
@@ -62,6 +63,9 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 		for ( const m of [].concat( o.material ) ) m.receivedShadowPositionNode = shadowAt;
 
 	} );
+
+	// the face's clean shadow edge, and the occlusion bias on the shadow line (toonshade.js): in the rest pose
+	if ( toon ) enhanceShading( vrm );
 
 	// physics (above): tune the model's springs, add the chest's, all in a frame that follows her over the ground
 	const physicsFrame = new THREE.Object3D();

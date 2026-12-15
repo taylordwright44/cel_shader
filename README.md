@@ -58,6 +58,7 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,
 | `character.js` | the player character: loading, procedural animation |
 | `touch.js` | touch controls: joystick, look, buttons |
 | `menu.js` | the settings menu (the readout opens it) |
+| `toonshade.js` | the character's toon shading, from her own meshes at load: a clean face shadow (ellipsoid normals), an occlusion bias on the shadow line |
 | `appearance.js` | the character's look at runtime: colours (texture recolour), body (bones scaled in bind space), parts |
 | `creator.js` | the character creator panel (B, or the menu): sliders, colours, parts; kept in the browser |
 | `forest.js` | the trees and bushes; on phones (or `?impostors=1`) real ones near, impostors baked at load beyond |
