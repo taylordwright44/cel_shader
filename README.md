@@ -29,11 +29,11 @@ npm run dev        # then open http://localhost:5173/
 - WASD move, Shift run, Space jump, mouse look.
 - V third / first person.
 - F fly (Space / C up and down).
-- `[` `]` time of day, T time runs on.
+- `[` `]` time of day, T time speed: stopped / normal (a 24-minute day) / fast (4 minutes). The clock is at the bottom right.
 - R sun shafts, O outlines, G fog, K ambient occlusion, U clouds, L lens flare.
 - `-` `=` view distance, P print pose, H help.
 
-URL options are listed at the top of `main.js`, e.g. `?time=17&pos=-760,-3150&yaw=2.4`.
+URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,-3150&yaw=2.4`.
 
 ## Layout
 

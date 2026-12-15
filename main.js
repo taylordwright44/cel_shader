@@ -3,14 +3,15 @@
 // follows the player, and a post chain: painted sky, depth/normal outlines, blue aerial haze, then the screen-space
 // sun shafts (lib/godrays.js), then tone mapping.
 //
-// URL: pipeline=meshlet|standard (default meshlet)  time=16.8 (hour)  godrays=0  outlines=0  seed=7
+// URL: pipeline=meshlet|standard (default meshlet)  time=15.5 (hour)  speed=0|1|2 (time stopped / normal: a 24-minute
+//      day / fast: 4 minutes; default 1)  godrays=0  outlines=0  seed=7
 //      moon=0..1 (the moon's age at the start: 0 new, 0.5 full) lunar= (days in a lunar month, default 8)
 //      cover=0..1 (cloud cover, fixed; default: the weather) weather= (seconds into the weather)
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
-// Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time runs,
+// Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
 //      , . LOD threshold, P print pose, H help
 // V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
@@ -32,12 +33,12 @@ const cfg = {
 	width: num( 'width', Math.min( 1920, Math.round( innerWidth * devicePixelRatio / 2 ) * 2 ) ),
 	height: num( 'height', Math.min( 1080, Math.round( innerHeight * devicePixelRatio / 2 ) * 2 ) ),
 	pipeline: q.get( 'pipeline' ) ?? 'meshlet',
-	time: num( 'time', 16.8 ),
+	time: num( 'time', 15.5 ), // (the afternoon: ~2 minutes of sun before it sets behind the hills at the spawn, ~17:15)
 	seed: num( 'seed', 7 ),
 	far: num( 'far', 24000 ),
 	cell: num( 'cell', 4 )
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time runs · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -367,7 +368,9 @@ async function main() {
 		mask: new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: vec3( texture( godrays.maskTarget.texture, screenUV ).r ) } ) ) };
 
 	// ---------------------------------------------------------------- lighting by time of day
-	let hour = cfg.time, timeRuns = false;
+	// the clock runs: stopped, normal (a day in 24 minutes: a game hour a minute) or fast (a day in 4 minutes); T steps
+	const SPEEDS = [ { rate: 0, glyph: '❚❚', name: 'stopped' }, { rate: 1 / 60, glyph: '▶', name: 'normal' }, { rate: 0.1, glyph: '▶▶', name: 'fast' } ];
+	let hour = cfg.time, speed = THREE.MathUtils.clamp( Math.round( num( 'speed', 1 ) ), 0, 2 );
 	// days pass when the clock goes past midnight (time running, or [ ]); M / N: a day on / back
 	let day = 0;
 	const moon0 = num( 'moon', 0.45 ); // the moon's age at the start (0.45: waxing, nearly full)
@@ -593,7 +596,7 @@ async function main() {
 		switch ( e.code ) {
 
 			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
-			case 'KeyT': timeRuns = ! timeRuns; break;
+			case 'KeyT': speed = ( speed + 1 ) % SPEEDS.length; break;
 			case 'KeyM': day ++; break;
 			case 'KeyN': day --; break;
 			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
@@ -670,6 +673,8 @@ async function main() {
 
 	};
 
+	const clockEl = document.getElementById( 'clock' ), clockTime = clockEl.querySelector( '.time' ), clockSpeed = clockEl.querySelector( '.speed' ), clockOrb = clockEl.querySelector( '.orb' ), clockShown = { hm: - 1, speed: - 1 };
+	clockEl.hidden = false;
 	let last = performance.now(), fpsT = last, fpsN = 0, fps = 0, n = 0, cpuMs = 0;
 	const loop = () => {
 
@@ -682,9 +687,9 @@ async function main() {
 		hero?.update( dt, player, { face: thirdPerson ? null : player.yaw + Math.PI } );
 		world.time.value += dt;
 		const hour0 = hour;
-		if ( player.keys.has( 'BracketLeft' ) || player.keys.has( 'BracketRight' ) || timeRuns ) {
+		if ( player.keys.has( 'BracketLeft' ) || player.keys.has( 'BracketRight' ) || speed > 0 ) {
 
-			hour += ( ( player.keys.has( 'BracketRight' ) ? 1.5 : 0 ) - ( player.keys.has( 'BracketLeft' ) ? 1.5 : 0 ) ) * dt + ( timeRuns ? 0.1 * dt : 0 );
+			hour += ( ( player.keys.has( 'BracketRight' ) ? 1.5 : 0 ) - ( player.keys.has( 'BracketLeft' ) ? 1.5 : 0 ) ) * dt + SPEEDS[ speed ].rate * dt;
 			if ( hour >= 24 ) { hour -= 24; day ++; } else if ( hour < 0 ) { hour += 24; day --; }
 
 		}
@@ -693,6 +698,18 @@ async function main() {
 		updateWeather();
 
 		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
+
+		// the clock (bottom right): the time, the sun or the moon, the speed
+		const hm = Math.floor( hour ) * 60 + Math.floor( ( hour % 1 ) * 60 );
+		if ( hm !== clockShown.hm || speed !== clockShown.speed ) {
+
+			clockShown.hm = hm; clockShown.speed = speed;
+			clockTime.textContent = `${ String( Math.floor( hm / 60 ) ).padStart( 2, '0' ) }:${ String( hm % 60 ).padStart( 2, '0' ) }`;
+			clockSpeed.textContent = SPEEDS[ speed ].glyph;
+			clockEl.title = `time ${ SPEEDS[ speed ].name } (T)`;
+
+		}
+		clockOrb.className = 'orb ' + ( uSunDir.value.y > - 0.02 ? 'sun' : 'moon' );
 
 		const c0 = performance.now();
 		frame();
@@ -706,7 +723,7 @@ async function main() {
 			const ct = world.counts;
 			hud.textContent = [
 				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
-				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) }${ timeRuns ? ' (running)' : '' }   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
+				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) } (${ SPEEDS[ speed ].name })   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
 				`view distance ${ ( camera.far / 1000 ).toFixed( camera.far < 1000 ? 2 : 1 ) } km   LOD threshold ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ ( player.y ).toFixed( 0 ) } m`,
 				`world ${ world.size / 1000 } km (terrain to ${ world.outer / 1000 } km): ${ ct.tiles } terrain tiles, ${ ( ct.terrainTris / 1e6 ).toFixed( 1 ) } M triangles at full detail   trees ${ ct.broadleaf + ct.conifer }   cacti ${ ct.cacti }   rocks ${ ct.rocks }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
 			].join( '\n' );

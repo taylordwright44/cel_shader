@@ -10,12 +10,23 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: con
 #help { position: fixed; right: 10px; top: 8px; color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: pre; text-align: right; }
 #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font: 18px system-ui, sans-serif; background: rgba(0,0,0,.3); cursor: pointer; }
 #start.hidden { display: none; }
+/* the clock: bottom right, a pill with the sun or the moon, the time and the speed (T) */
+#clock { position: fixed; right: 18px; bottom: 16px; display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 9px;
+	border-radius: 999px; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255, 255, 255, .75); color: #fffdf4;
+	font: 600 20px/1 system-ui, sans-serif; letter-spacing: .04em; text-shadow: 0 1px 2px rgba(0,0,0,.5); pointer-events: none; }
+#clock[hidden] { display: none; }
+#clock .orb { width: 18px; height: 18px; border-radius: 50%; }
+#clock .orb.sun { background: radial-gradient(circle at 40% 40%, #fff6c8, #ffc83d 60%, #f39a1e); box-shadow: 0 0 8px #ffd25a; }
+#clock .orb.moon { background: #e9eef7; box-shadow: inset -5px -2px 0 #9aa6bd, 0 0 6px rgba(200, 215, 255, .6); }
+#clock .time { font-variant-numeric: tabular-nums; min-width: 3.2em; }
+#clock .speed { font-size: 12px; opacity: .85; min-width: 1.6em; }
 </style>
 </head>
 <body>
 <div id="hud">loading…</div>
 <div id="help"></div>
 <div id="start">starting WebGPU…</div>
+<div id="clock" hidden><span class="orb sun"></span><span class="time">--:--</span><span class="speed"></span></div>
 <script type="module" src="./main.js"></script>
 </body>
 </html>
