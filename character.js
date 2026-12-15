@@ -12,8 +12,22 @@
 
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
+
+// Physics: the model's spring bones (VRMC_springBone: chains of bones in the hair and clothes, each tip a verlet
+// particle pulled back to its rest direction (stiffness), slowed by drag, pulled down by gravity, pushed out of
+// the body's collider spheres and capsules), retuned:
+// - simulated relative to a frame that follows her across the ground (the joints' `center`): walking no longer
+//   drags everything back as if into a headwind (the drag acts on world velocity); her turning, steps, jumps and
+//   landings still swing it all
+// - gravity on the hair (the model's is ~0: it streamed out level) and the shirt
+// - her chest bones (J_Sec_*_Bust1/2, in the model but without springs) get springs: a damped bounce
+export const PHYSICS = {
+	hair: { gravityPower: 0.45, dragForce: 0.32 },
+	clothes: { gravityPower: 0.2 },
+	chest: { stiffness: 3.2, dragForce: 0.45, gravityPower: 0.04 }
+};
 
 const damp = ( a, b, rate, dt ) => a + ( b - a ) * ( 1 - Math.exp( - rate * dt ) );
 const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a ), Math.cos( b - a ) ); return a + d * ( 1 - Math.exp( - rate * dt ) ); };
@@ -28,6 +42,32 @@ export async function loadCharacter( url ) {
 	VRMUtils.combineSkeletons( gltf.scene );
 	VRMUtils.rotateVRM0( vrm ); // (a VRM 0.x faces −Z: turned to +Z like a 1.0)
 	vrm.scene.traverse( ( o ) => { if ( o.isMesh ) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } } );
+
+	// physics (above): tune the model's springs, add the chest's, all in a frame that follows her over the ground
+	const physicsFrame = new THREE.Object3D();
+	const sbm = vrm.springBoneManager;
+	if ( sbm ) {
+
+		for ( const j of sbm.joints ) {
+
+			const n = j.bone.name;
+			if ( /hair/i.test( n ) ) { j.settings.gravityPower = Math.max( j.settings.gravityPower, PHYSICS.hair.gravityPower ); j.settings.dragForce = PHYSICS.hair.dragForce; }
+			else if ( /tops|bottoms|skirt|coat|cloth/i.test( n ) ) j.settings.gravityPower = Math.max( j.settings.gravityPower, PHYSICS.clothes.gravityPower );
+
+		}
+		const has = ( b ) => [ ...sbm.joints ].some( ( j ) => j.bone === b );
+		for ( const side of [ 'L', 'R' ] ) {
+
+			const b1 = vrm.scene.getObjectByName( `J_Sec_${ side }_Bust1` ), b2 = vrm.scene.getObjectByName( `J_Sec_${ side }_Bust2` );
+			if ( ! b1 || ! b2 || has( b1 ) ) continue;
+			sbm.addJoint( new VRMSpringBoneJoint( b1, b2, { ...PHYSICS.chest, hitRadius: 0 } ) );
+			sbm.addJoint( new VRMSpringBoneJoint( b2, null, { ...PHYSICS.chest, hitRadius: 0 } ) );
+
+		}
+		for ( const j of sbm.joints ) j.center = physicsFrame;
+		sbm.setInitState(); // (the rest pose: as loaded, before any posing)
+
+	}
 
 	const bone = ( name ) => vrm.humanoid.getNormalizedBoneNode( name );
 	const B = {};
@@ -46,6 +86,8 @@ export async function loadCharacter( url ) {
 	const update = ( dt, p, { face = null } = {} ) => {
 
 		dt = Math.max( dt, 1e-4 );
+		const first = s.lastX === null || Math.hypot( p.x - s.lastX, p.z - s.lastZ ) > 5 || Math.abs( p.y - ( s.lastY ?? p.y ) ) > 5;
+		s.lastY = p.y;
 		const dx = s.lastX === null ? 0 : p.x - s.lastX, dz = s.lastZ === null ? 0 : p.z - s.lastZ;
 		s.lastX = p.x; s.lastZ = p.z;
 		let dist = Math.hypot( dx, dz );
@@ -110,6 +152,9 @@ export async function loadCharacter( url ) {
 
 		vrm.scene.position.set( p.x, p.y, p.z );
 		vrm.scene.rotation.set( 0, s.yaw + yaw0, 0 );
+		physicsFrame.position.set( p.x, p.y * 0.5, p.z ); // (her ground motion cancelled; half of up and down kept: jumps, landings)
+		physicsFrame.updateMatrixWorld();
+		if ( first && sbm ) { vrm.humanoid.update(); vrm.scene.updateMatrixWorld( true ); sbm.reset(); } // (placed or teleported: the physics starts at rest)
 		vrm.update( dt );
 
 	};
