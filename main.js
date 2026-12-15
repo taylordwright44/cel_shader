@@ -165,7 +165,7 @@ async function main() {
 	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm', renderer, { light: sun, toon } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 	// her look (appearance.js), changed in the character creator (creator.js, B), kept in the browser
-	let creator = hero ? createCreator( { appearance: createAppearance( hero ), onClose: () => {} } ) : null;
+	let creator = hero ? createCreator( { appearance: createAppearance( hero ), onClose: () => document.body.classList.remove( 'creating' ) } ) : null;
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
 	camera.rotation.order = 'YXZ';
@@ -798,6 +798,7 @@ async function main() {
 
 		if ( ! creator ) return;
 		creator.toggle( v );
+		document.body.classList.toggle( 'creating', creator.open ); // (hides the touch controls and the overlay)
 		if ( ! creator.open ) return;
 		menu.toggle( false );
 		if ( document.pointerLockElement ) document.exitPointerLock();
@@ -831,7 +832,8 @@ async function main() {
 			look: ( dx, dy ) => { player.yaw -= dx * 0.006; player.pitch = THREE.MathUtils.clamp( player.pitch - dy * 0.006, - 1.5, 1.5 ); },
 			toggleView: () => setView( ! thirdPerson ),
 			toggleFly: () => { player.fly = ! player.fly; player.vy = 0; },
-			moves
+			moves,
+			openCreator: hero ? () => toggleCreator() : null
 		} );
 
 	}
