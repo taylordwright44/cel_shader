@@ -34,8 +34,8 @@ body.touch #start { z-index: 5; font-size: 22px; padding: 0 24px; text-align: ce
 #touch .zone.left { left: 0; width: 45%; }
 #touch .zone.right { right: 0; width: 55%; }
 #touch .stick { position: absolute; width: 124px; height: 124px; margin: -62px 0 0 -62px; border-radius: 50%; border: 2px solid rgba(255,255,255,.55);
-	background: rgba(18,24,30,.25); display: none; pointer-events: none; }
-#touch .stick.on { display: block; }
+	background: rgba(18,24,30,.25); pointer-events: none; }
+#touch .stick.rest { left: calc(100px + env(safe-area-inset-left)); top: calc(100% - 96px - env(safe-area-inset-bottom)); opacity: .6; }
 #touch .knob { position: absolute; left: 37px; top: 37px; width: 50px; height: 50px; border-radius: 50%; background: rgba(255,255,255,.8);
 	box-shadow: 0 1px 4px rgba(0,0,0,.4); }
 #touch .knob.run { background: #ffd25a; }

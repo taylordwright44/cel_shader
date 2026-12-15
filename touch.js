@@ -1,5 +1,6 @@
 // Touch controls (phones, tablets): shown on touch screens (or with URL touch=1).
-// - left side: a floating joystick — it appears where the thumb lands; tilt to walk, push to the rim to run
+// - left side: a joystick, resting at the bottom left; it jumps to where the thumb lands on the left half; tilt to
+//   walk, push to the rim to run
 // - right side: drag to look around
 // - buttons: jump (in flight: up), fly, third / first person (the clock and the readout take taps: main.js)
 // Pointer events with pointerType 'touch' (each finger its own pointer), so the two thumbs work at once.
@@ -20,7 +21,7 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 	ui.id = 'touch';
 	ui.innerHTML = `
 		<div class="zone left"></div><div class="zone right"></div>
-		<div class="stick"><div class="knob"></div></div>
+		<div class="stick rest"><div class="knob"></div></div>
 		<button class="btn jump" aria-label="jump">⤒</button>
 		<button class="btn fly" aria-label="fly">✈</button>
 		<button class="btn view" aria-label="third or first person">👁</button>`;
@@ -38,7 +39,7 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 		stickId = e.pointerId; sx = e.clientX; sy = e.clientY;
 		left.setPointerCapture( e.pointerId );
 		stick.style.left = sx + 'px'; stick.style.top = sy + 'px';
-		stick.classList.add( 'on' ); knob.style.transform = '';
+		stick.classList.add( 'on' ); stick.classList.remove( 'rest' ); knob.style.transform = '';
 
 	} );
 	left.addEventListener( 'pointermove', ( e ) => {
@@ -58,7 +59,8 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 
 		if ( e.pointerId !== stickId ) return;
 		stickId = null; player.stick.x = player.stick.y = 0; player.stick.run = false;
-		stick.classList.remove( 'on' ); knob.classList.remove( 'run' );
+		stick.classList.remove( 'on' ); knob.classList.remove( 'run' ); knob.style.transform = '';
+		stick.style.left = stick.style.top = ''; stick.classList.add( 'rest' );
 
 	};
 	left.addEventListener( 'pointerup', endStick );

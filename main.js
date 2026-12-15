@@ -32,12 +32,11 @@ import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHoriz
 const q = new URLSearchParams( location.search );
 const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
 const hud = document.getElementById( 'hud' ), help = document.getElementById( 'help' ), start = document.getElementById( 'start' );
-// the render size: the window's, in device pixels (on a touch screen, CSS pixels: a phone's 2–3× would be far too
-// heavy), scaled down to fit 1920 × 1080 keeping the window's shape
+// the render size: the window's, in device pixels, scaled down to fit 1920 × 1080 keeping the window's shape
 const touch = isTouch();
 // (touch: always landscape — the game asks for it, and covers a portrait screen with "turn your phone")
 const vw = touch ? Math.max( innerWidth, innerHeight ) : innerWidth, vh = touch ? Math.min( innerWidth, innerHeight ) : innerHeight;
-const dpr = touch ? 1 : devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) );
+const dpr = devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) );
 const cfg = {
 	width: num( 'width', Math.round( vw * dpr * fit / 2 ) * 2 ),
 	height: num( 'height', Math.round( vh * dpr * fit / 2 ) * 2 ),

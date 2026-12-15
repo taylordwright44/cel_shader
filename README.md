@@ -40,8 +40,8 @@ npm run build      # a static site in dist/ (what GitHub Pages serves)
 - `-` `=` view distance, P print pose, H help, I the full readout (top left; normally just fps and CPU time,
   click it too).
 
-**Phones and tablets** (`touch.js`; force it with `?touch=1`): landscape only. Left thumb: a joystick appears where
-you touch (push to the rim to run). Right side: drag to look. Buttons: jump (up while flying), fly, view. Tap the
+**Phones and tablets** (`touch.js`; force it with `?touch=1`): landscape only. Left thumb: the joystick (bottom left; it
+follows your thumb anywhere on the left half; push to the rim to run). Right side: drag to look. Buttons: jump (up while flying), fly, view. Tap the
 clock for the time speed and the readout for the details. Needs WebGPU: Chrome on Android, Safari on iOS 26+. Phones get lighter grass
 (`?grass=low`: about half the triangles drawn; `full` or `off` to compare).
 
