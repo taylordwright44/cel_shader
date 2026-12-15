@@ -14,6 +14,7 @@ import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { DECODERS } from './paths.js';
+import { uniform, positionWorld } from 'three/tsl';
 import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
 
@@ -38,7 +39,7 @@ const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a 
 // compressed format; one transcoder for every character loaded
 let ktx2 = null;
 
-export async function loadCharacter( url, renderer ) {
+export async function loadCharacter( url, renderer, { light = null } = {} ) {
 
 	const loader = new GLTFLoader();
 	if ( renderer ) loader.setKTX2Loader( ktx2 ??= new KTX2Loader().setTranscoderPath( DECODERS + 'basis/' ).detectSupport( renderer ) );
@@ -48,7 +49,19 @@ export async function loadCharacter( url, renderer ) {
 	VRMUtils.removeUnnecessaryVertices( gltf.scene );
 	VRMUtils.combineSkeletons( gltf.scene );
 	VRMUtils.rotateVRM0( vrm ); // (a VRM 0.x faces −Z: turned to +Z like a 1.0)
-	vrm.scene.traverse( ( o ) => { if ( o.isMesh ) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; } } );
+	// no shadow of herself on herself: the shadow map's texels (~3.4 cm) are coarse next to her arms, hair and body, so
+	// they'd shade her in blotches. Her materials look the shadow up half a metre toward the light (`light`, the sun
+	// or the moon): along the light's direction, so the same texel, only the depth compared — what's nearer than
+	// that (herself) no longer shadows her; trees, bridges, cliffs still do. She still casts her shadow on the world
+	const toLight = uniform( new THREE.Vector3( 0, 1, 0 ) ), SELF = 0.5;
+	const shadowAt = positionWorld.add( toLight.mul( SELF ) );
+	vrm.scene.traverse( ( o ) => {
+
+		if ( ! o.isMesh ) return;
+		o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
+		for ( const m of [].concat( o.material ) ) m.receivedShadowPositionNode = shadowAt;
+
+	} );
 
 	// physics (above): tune the model's springs, add the chest's, all in a frame that follows her over the ground
 	const physicsFrame = new THREE.Object3D();
@@ -162,6 +175,7 @@ export async function loadCharacter( url, renderer ) {
 		physicsFrame.position.set( p.x, p.y * 0.5, p.z ); // (her ground motion cancelled; half of up and down kept: jumps, landings)
 		physicsFrame.updateMatrixWorld();
 		if ( first && sbm ) { vrm.humanoid.update(); vrm.scene.updateMatrixWorld( true ); sbm.reset(); } // (placed or teleported: the physics starts at rest)
+		if ( light ) toLight.value.subVectors( light.position, light.target.position ).normalize();
 		vrm.update( dt );
 
 	};
