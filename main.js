@@ -10,16 +10,17 @@
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
-// Keys: WASD move, Shift run (×8 flying), Space jump, F fly (Space / C up / down), [ ] time of day, T time runs,
+// Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time runs,
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
 //      , . LOD threshold, P print pose, H help
-// V shows the sun-shaft mask (URL view=1).
+// V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
 
 import * as THREE from 'three/webgpu';
 import { Fn, abs, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select } from 'three/tsl';
 import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
 import { createDevice } from './lib/device.js';
 import { GodRays } from './lib/godrays.js';
+import { loadCharacter } from './character.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -36,7 +37,7 @@ const cfg = {
 	far: num( 'far', 24000 ),
 	cell: num( 'cell', 4 )
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time runs · M N next / previous day (moon phase)', 'R sun shafts · O outlines · V shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time runs · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -108,6 +109,11 @@ async function main() {
 	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
+	// the player's character (character.js); without it (failed to load), first person only
+	start.textContent = 'loading the character…';
+	const here = import.meta.url.slice( 0, import.meta.url.lastIndexOf( '/' ) + 1 );
+	const hero = await loadCharacter( here + 'models/player.vrm' ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+	if ( hero ) scene.add( hero.object );
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
 	camera.rotation.order = 'YXZ';
@@ -472,7 +478,15 @@ async function main() {
 	};
 	player.y = groundAt( player.x, player.z );
 	if ( q.has( 'y' ) ) { player.fly = true; player.y += num( 'y', 0 ); }
-	const EYE = 1.65, RADIUS = 0.35;
+	const RADIUS = 0.35;
+	const EYE = hero ? hero.eyeHeight : 1.65;
+	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
+	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60;
+	const CAM_DIST = 3.8, CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5, CAM_TILT = 0.2; // (looking a little down on her, over the grass)
+	const setView = ( third ) => { thirdPerson = third && hero !== null; hero?.setFirstPerson( ! thirdPerson ); };
+	setView( thirdPerson );
+	hero?.setYaw( player.yaw + Math.PI ); // (facing where the camera looks)
 	const grid = new Map(), CELL = 8;
 	for ( const c of world.colliders ) {
 
@@ -551,7 +565,8 @@ async function main() {
 			case 'KeyM': day ++; break;
 			case 'KeyN': day --; break;
 			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
-			case 'KeyV': view = 1 - view; break;
+			case 'KeyV': setView( ! thirdPerson ); break;
+			case 'KeyJ': view = 1 - view; break;
 			case 'KeyG': fogIndex = ( fogIndex + 1 ) % FOGS.length; applyFog(); break;
 			case 'KeyK': aoMode = ( aoMode + 1 ) % 3; break;
 			case 'KeyL': flareOn = ! flareOn; break;
@@ -571,8 +586,28 @@ async function main() {
 	// ---------------------------------------------------------------- frame
 	const frame = () => {
 
-		camera.position.set( player.x, player.y + EYE, player.z );
-		camera.rotation.set( player.pitch, player.yaw, 0 );
+		if ( thirdPerson ) {
+
+			const pitch = THREE.MathUtils.clamp( player.pitch - CAM_TILT, - 1.25, 0.9 ), cp = Math.cos( pitch );
+			const fx = - Math.sin( player.yaw ) * cp, fy = Math.sin( pitch ), fz = - Math.cos( player.yaw ) * cp;
+			const tx = player.x, ty = player.y + CAM_HEIGHT, tz = player.z;
+			let d = CAM_DIST;
+			for ( let i = 1; i <= 24; i ++ ) {
+
+				const t = CAM_DIST * i / 24;
+				if ( groundAt( tx - fx * t, tz - fz * t ) + 0.4 > ty - fy * t ) { d = Math.max( 0.7, t - CAM_DIST / 24 ); break; }
+
+			}
+			camDist = d < camDist ? d : camDist + ( d - camDist ) * ( 1 - Math.exp( - 4 * frameDt ) ); // in at once, out gently
+			camera.position.set( tx - fx * camDist, ty - fy * camDist, tz - fz * camDist );
+			camera.rotation.set( pitch, player.yaw, 0 );
+
+		} else {
+
+			camera.position.set( player.x, player.y + EYE, player.z );
+			camera.rotation.set( player.pitch, player.yaw, 0 );
+
+		}
 		camera.updateMatrixWorld();
 		uProjInv.value.copy( camera.projectionMatrixInverse );
 		uCamWorld.value.copy( camera.matrixWorld );
@@ -611,6 +646,8 @@ async function main() {
 		const now = performance.now(), dt = Math.min( 0.05, ( now - last ) / 1000 );
 		last = now;
 		update( dt );
+		frameDt = dt;
+		hero?.update( dt, player, { face: thirdPerson ? null : player.yaw + Math.PI } );
 		world.time.value += dt;
 		const hour0 = hour;
 		if ( player.keys.has( 'BracketLeft' ) || player.keys.has( 'BracketRight' ) || timeRuns ) {

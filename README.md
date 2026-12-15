@@ -13,6 +13,8 @@ A cel-shaded, *Breath of the Wild*-style open world in the browser, on three.js 
   reflection, cel sun glints and shoreline foam.
 - **Sky:** a day/night cycle with golden hour, moon phases, clouds and weather.
 - **Compression:** KTX2 (Basis) textures and Draco-compressed GLB models.
+- **Player character:** a VRM avatar with its own toon shading (three-vrm's MToon), animated procedurally on its
+  skeleton: idle, walk, run, jump and fly, hair physics, blinking. Third- or first-person camera.
 
 ## Run
 
@@ -24,7 +26,8 @@ npm run dev        # then open http://localhost:5173/
 ```
 
 **Keys:**
-- WASD move, Shift run, Space jump.
+- WASD move, Shift run, Space jump, mouse look.
+- V third / first person.
 - F fly (Space / C up and down).
 - `[` `]` time of day, T time runs on.
 - R sun shafts, O outlines, G fog, K ambient occlusion, U clouds, L lens flare.
@@ -39,6 +42,7 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&pos=-760,-3150&ya
 | `main.js` | renderer, camera and player, sky, day/night, post chain, keys |
 | `world.js` | terrain, materials, trees, grass, flowers, water, clouds, placement |
 | `terrain-gen.js`, `gen-worker.js` | the heightfield and biomes, built in workers |
+| `character.js` | the player character: loading, procedural animation |
 | `trees.js` | procedural trees (conifers; broadleaf fallback) |
 | `pack.js` | loads and prepares the GLB models |
 | `meshlet-adopt.js` | hands prebuilt clusters to the meshlet pipeline |
@@ -49,5 +53,9 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&pos=-760,-3150&ya
 
 - **Textures:** CC0 photos from [ambientCG](https://ambientcg.com), stylized by `textures/stylize.py`. Some are
   procedural.
+- **Player character** (`models/player.vrm`): pixiv's "VRM1_Constraint_Twist_Sample", (c) 2022 pixiv Inc., from the
+  [VRM samples](https://github.com/vrm-c/vrm-specification/tree/master/samples), under the
+  [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) (its terms: avatar use by anyone, commercial use,
+  modification and redistribution allowed). Swap in your own VRM (e.g. from VRoid Studio) at the same path.
 - **Models** in `models/` (trees, bushes, flowers, lantern, bridge) come from the "SG Environment Asset Pack". Its
   zip came with no licence; check the pack's terms before redistributing them.
