@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Forest — cel-shaded meshlets</title>
+<style>
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; display: block; }
+#hud { position: fixed; left: 10px; top: 8px; color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: pre; }
+#help { position: fixed; right: 10px; top: 8px; color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: pre; text-align: right; }
+#start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font: 18px system-ui, sans-serif; background: rgba(0,0,0,.3); cursor: pointer; }
+#start.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="hud">loading…</div>
+<div id="help"></div>
+<div id="start">starting WebGPU…</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

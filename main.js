@@ -1,0 +1,651 @@
+// Cel-shaded open world (8 km walkable, terrain to 24.6 km; world.js, terrain-gen.js): three WebGPU raster only (no path tracing, no networks). Meshlet pipeline (three r187
+// MeshletDrawingPipeline: GPU LOD + culling per 64-triangle cluster), toon materials with rim light, a shadow map that
+// follows the player, and a post chain: painted sky, depth/normal outlines, blue aerial haze, then the screen-space
+// sun shafts (lib/godrays.js), then tone mapping.
+//
+// URL: pipeline=meshlet|standard (default meshlet)  time=16.8 (hour)  godrays=0  outlines=0  seed=7
+//      moon=0..1 (the moon's age at the start: 0 new, 0.5 full) lunar= (days in a lunar month, default 8)
+//      cover=0..1 (cloud cover, fixed; default: the weather) weather= (seconds into the weather)
+//      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
+//      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
+//      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
+//      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
+// Keys: WASD move, Shift run (×8 flying), Space jump, F fly (Space / C up / down), [ ] time of day, T time runs,
+//      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
+//      , . LOD threshold, P print pose, H help
+// V shows the sun-shaft mask (URL view=1).
+
+import * as THREE from 'three/webgpu';
+import { Fn, abs, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select } from 'three/tsl';
+import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
+import { createDevice } from './lib/device.js';
+import { GodRays } from './lib/godrays.js';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
+import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
+
+const q = new URLSearchParams( location.search );
+const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
+const hud = document.getElementById( 'hud' ), help = document.getElementById( 'help' ), start = document.getElementById( 'start' );
+const cfg = {
+	width: num( 'width', Math.min( 1920, Math.round( innerWidth * devicePixelRatio / 2 ) * 2 ) ),
+	height: num( 'height', Math.min( 1080, Math.round( innerHeight * devicePixelRatio / 2 ) * 2 ) ),
+	pipeline: q.get( 'pipeline' ) ?? 'meshlet',
+	time: num( 'time', 16.8 ),
+	seed: num( 'seed', 7 ),
+	far: num( 'far', 24000 ),
+	cell: num( 'cell', 4 )
+};
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time runs · M N next / previous day (moon phase)', 'R sun shafts · O outlines · V shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
+
+// light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
+// horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
+// ground plane (grazing light slipped past the hills and lit faces from beneath); between sunset and moonrise only
+// the sky light (hemisphere) remains
+const horizonFade = ( y ) => THREE.MathUtils.smoothstep( y, 0.02, 0.22 );
+
+// 0 … 1 … 0: the sun low but up (from ~30°, full under ~12°, gone at the horizon) — early enough that the golden
+// light still reaches the land before the sun drops behind the ranges
+const goldenOf = ( y ) => ( 1 - THREE.MathUtils.smoothstep( y, 0.2, 0.5 ) ) * THREE.MathUtils.smoothstep( y, - 0.02, 0.08 );
+
+// sun path: rises in the east at 6, sets in the west at 19, never overhead
+function sunAt( h ) {
+
+	const t = ( h - 6 ) / 13; // 0 … 1 over the day
+	const el = Math.sin( Math.PI * THREE.MathUtils.clamp( t, 0, 1 ) ) * 0.95 - 0.06;
+	const az = Math.PI * t;
+	const dir = new THREE.Vector3( Math.cos( az ) * Math.cos( el ), Math.sin( el ), - 0.45 * Math.cos( el ) ).normalize();
+	const low = THREE.MathUtils.smoothstep( dir.y, - 0.05, 0.35 ); // low sun: warmer, dimmer
+	const col = new THREE.Color( 1, 0.62 + 0.33 * low, 0.38 + 0.5 * low );
+	// golden hour: while the sun is up but low (under ~30°, ~16:30 on), its light deepens to gold
+	const golden = goldenOf( dir.y );
+	col.lerp( new THREE.Color( 1, 0.7, 0.36 ), golden * 0.75 );
+	return { dir, col, strength: 3.4 * horizonFade( dir.y ) * ( 1 + 0.12 * golden ), golden };
+
+}
+
+// the moon's phases: its age goes 0 (new) → 0.25 (first quarter) → 0.5 (full) → 0.75 (last quarter) → 1 over a
+// lunar month of LUNAR game days (lunar= in the URL; 29.5 is the real one). How much of the disc is lit is
+// (1 − cos 2π age) / 2; its light (key light, shafts, glow, cloud rims) is that to the power 1.5 — a half moon gives
+// a third of the full moon's light (the real one, nearer a tenth, leaves the night black), a new moon none
+const LUNAR = num( 'lunar', 8 );
+const moonLitFraction = ( age ) => ( 1 - Math.cos( 2 * Math.PI * age ) ) / 2;
+const moonLight = ( age ) => Math.pow( moonLitFraction( age ), 1.5 );
+const PHASES = [ 'new moon', 'waxing crescent', 'first quarter', 'waxing gibbous', 'full moon', 'waning gibbous', 'last quarter', 'waning crescent' ];
+const phaseName = ( age ) => PHASES[ Math.round( age * 8 ) % 8 ];
+
+// moon path: on a lower arc than the sun's, tilted the other way. It rises ~50 min later each day, as the real one
+// does: the full moon rises at sunset (~18:20) and sets at dawn, the new moon rises and sets with the sun (unseen in
+// its glare), a waxing crescent hangs in the west after sunset, the last quarter rises around midnight
+function moonAt( h, age = 0.5 ) {
+
+	const rise = 18.3 + ( age - 0.5 ) * 24;
+	const t = ( ( ( h - rise ) % 24 + 48 ) % 24 ) / 12.75;
+	const el = Math.sin( Math.PI * THREE.MathUtils.clamp( t, 0, 1 ) ) * 0.8 - 0.06;
+	const az = Math.PI * THREE.MathUtils.clamp( t, 0, 1 );
+	const dir = new THREE.Vector3( Math.cos( az ) * Math.cos( el ), Math.sin( el ), 0.35 * Math.cos( el ) ).normalize();
+	return { dir, col: new THREE.Color( 0.6, 0.7, 1.0 ), strength: 0.6 * horizonFade( dir.y ) * moonLight( age ) };
+
+}
+
+async function main() {
+
+	const { device } = await createDevice();
+	const renderer = new THREE.WebGPURenderer( { device, antialias: false } );
+	renderer.setPixelRatio( 1 );
+	renderer.setSize( cfg.width, cfg.height, false );
+	renderer.toneMapping = THREE.NoToneMapping;
+	renderer.shadowMap.enabled = true;
+	renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+	const pipeline = cfg.pipeline === 'meshlet' ? new MeshletDrawingPipeline( { lodThreshold: num( 'lod', 1 ), minScreenRadius: 1.2 } ) : new THREE.StandardDrawingPipeline();
+	renderer.drawingPipeline = pipeline;
+	document.body.prepend( renderer.domElement );
+	await renderer.init();
+
+	start.textContent = 'generating the world…';
+	await new Promise( ( r ) => setTimeout( r, 0 ) );
+	const t0 = performance.now();
+	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
+	const buildMs = performance.now() - t0;
+	const { scene, sun } = world;
+
+	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
+	camera.rotation.order = 'YXZ';
+
+	// ---------------------------------------------------------------- render targets and post
+	const W = cfg.width, H = cfg.height;
+	const sceneRT = new THREE.RenderTarget( W, H, { count: 2, type: THREE.HalfFloatType, depthBuffer: true, samples: num( 'msaa', 4 ) } );
+	sceneRT.textures[ 0 ].name = 'output';
+	sceneRT.textures[ 1 ].name = 'normal';
+	sceneRT.depthTexture = new THREE.DepthTexture( W, H, THREE.FloatType );
+	// normal.w = 1: no outline (grass tufts set it through their mrtNode)
+	const sceneMRT = mrt( { output, normal: vec4( normalView, 0 ), } );
+	scene.traverse( ( o ) => { if ( o.isInstancedMesh && o.castShadow === false && o.material.positionNode ) o.material.mrtNode = mrt( { normal: vec4( normalView, 1 ) } ); } );
+
+	const gradedRT = new THREE.RenderTarget( W, H, { type: THREE.HalfFloatType, depthBuffer: false } );
+
+	const uProjInv = uniform( new THREE.Matrix4() ), uCamWorld = uniform( new THREE.Matrix4() ), uCamFwd = uniform( new THREE.Vector3() );
+	const uNear = uniform( camera.near ), uFar = uniform( camera.far );
+	// the sky's sun and moon; sunDirUniform / sunColorUniform (world.js) are the key light, sun or moon, past the hills
+	const uSunDir = uniform( new THREE.Vector3( 0, 1, 0 ) ), uSunCol = uniform( new THREE.Color() );
+	const uMoonDir = uniform( new THREE.Vector3( 0, - 1, 0 ) ), uNight = uniform( 0 );
+	const uMoonAge = uniform( 0.5 ), uMoonLit = uniform( 1 ); // (age 0 new … 0.5 full; its light 0 … 1)
+	const uHaze = uniform( num( 'haze', 2600 ) );
+	// height fog: density ρ(y) = density · exp( −( y − base ) / falloff ), integrated exactly along each view ray
+	const FOGS = [
+		{ name: 'off', density: 0, base: 0, falloff: 1 },
+		{ name: 'morning haze', density: 0.0012, base: 40, falloff: 90 },
+		{ name: 'valley mist', density: 0.0035, base: 12, falloff: 12 },
+		{ name: 'thick fog', density: 0.014, base: 60, falloff: 400 }
+	];
+	let fogIndex = THREE.MathUtils.clamp( num( 'fog', 0 ), 0, FOGS.length - 1 );
+	const uFogDensity = uniform( 0 ), uFogBase = uniform( 0 ), uFogFalloff = uniform( 1 ), uCamPos = uniform( new THREE.Vector3() );
+	const applyFog = () => { const f = FOGS[ fogIndex ]; uFogDensity.value = f.density; uFogBase.value = f.base; uFogFalloff.value = f.falloff; };
+	applyFog();
+	const fogTau = ( o, dir, L ) => { // optical depth from o along dir (unit) over L metres
+
+		const a = uFogDensity.mul( exp( o.y.sub( uFogBase ).div( uFogFalloff ).negate().clamp( - 40, 40 ) ) );
+		const k = dir.y.div( uFogFalloff );
+		const slant = float( 1 ).sub( exp( k.mul( L ).negate().clamp( - 40, 40 ) ) ).div( k );
+		return a.mul( select( abs( k ).lessThan( 1e-5 ), L, slant ) );
+
+	};
+	const uOutlines = uniform( q.get( 'outlines' ) === '0' ? 0 : 1 );
+	const uSkyDay = uniform( 1 ); // 0 at night
+	const uGolden = uniform( 0 ); // golden hour (sunAt)
+
+	const colorTex = sceneRT.textures[ 0 ], normalTex = sceneRT.textures[ 1 ], depthTex = sceneRT.depthTexture;
+	const viewDir = ( uv ) => {
+
+		const v = uProjInv.mul( vec4( uv.x.mul( 2 ).sub( 1 ), float( 1 ).sub( uv.y.mul( 2 ) ), 0.5, 1 ) );
+		return normalize( uCamWorld.mul( vec4( v.xyz.div( v.w ), 0 ) ).xyz );
+
+	};
+
+	// painted sky: zenith blue to a pale horizon, a warm glow around the sun
+	const skyColor = Fn( ( [ dir ] ) => {
+
+		const up = max( dir.y, 0 );
+		const zen = mix( color( 0x0b1730 ), color( 0x3f86d6 ), uSkyDay ), hor = mix( color( 0x1c2a44 ), color( 0xcfe6f2 ), uSkyDay );
+		let c = mix( hor, zen, pow( up, 0.55 ) );
+		const s = max( dot( dir, uSunDir ), 0 );
+		c = c.add( uSunCol.mul( pow( s, 8 ).mul( 0.22 ).add( pow( s, 64 ).mul( 0.35 ) ) ).mul( uSkyDay ) );
+		// golden hour: the low sky warms to orange-gold, most on the sun's side
+		const side = max( dot( normalize( vec3( dir.x, 0, dir.z ).add( vec3( 0, 1e-4, 0 ) ) ), normalize( vec3( uSunDir.x, 0, uSunDir.z ).add( vec3( 0, 1e-4, 0 ) ) ) ), 0 );
+		c = mix( c, c.mul( vec3( 1.3, 0.92, 0.66 ) ).add( vec3( 0.14, 0.05, 0 ) ), uGolden.mul( pow( float( 1 ).sub( up ), 2.5 ) ).mul( side.mul( 0.6 ).add( 0.4 ) ).mul( 0.85 ) );
+		const m = max( dot( dir, uMoonDir ), 0 );
+		c = c.add( color( 0x8ea4d6 ).mul( pow( m, 24 ).mul( 0.22 ).add( pow( m, 400 ).mul( 0.5 ) ) ).mul( uNight ).mul( uMoonLit ) );
+		return c;
+
+	} );
+
+	// ambient occlusion: GTAO (three addon) on the scene's depth and view normals, half resolution, then the edge-aware
+	// denoiser. Screen space and after lighting: it darkens the colour, not only the sky light (that would need the
+	// occlusion before the scene pass, i.e. a second geometry pass)
+	const aoPass = ao( texture( sceneRT.depthTexture ), texture( sceneRT.textures[ 1 ] ), camera );
+	aoPass.resolutionScale = 0.5;
+	aoPass.radius.value = num( 'aoRadius', 3 ); // m: trunk bases, under crowns, rocks in grass
+	aoPass.thickness.value = 2;
+	aoPass.scale.value = num( 'aoScale', 1.4 );
+	const aoDenoised = denoise( aoPass.getTextureNode(), texture( sceneRT.depthTexture ), texture( sceneRT.textures[ 1 ] ), camera );
+	let aoMode = THREE.MathUtils.clamp( num( 'ao', 1 ), 0, 2 );
+	const uAOStrength = uniform( 0.85 );
+
+	const gradeNode = ( aoMode_ ) => Fn( () => {
+
+		const uv = screenUV;
+		const px = vec2( 1 / W, 1 / H );
+		const d = texture( depthTex, uv ).level( 0 ).x;
+		const dir = viewDir( uv );
+		const isSky = d.greaterThanEqual( 1 );
+		// the moon: a disc with soft grey maria; stars: one per lucky cell of a 3D grid on the view direction, twinkling
+		const md = dot( dir, uMoonDir );
+		const mo = dir.sub( uMoonDir ).mul( 30 ); // ~ ±1 across the disc
+		const maria = sin( mo.x.mul( 4.1 ).add( 1 ) ).mul( sin( mo.y.mul( 3.3 ).add( mo.z.mul( 2.7 ) ) ) ).mul( sin( mo.z.mul( 5.3 ).sub( mo.y ) ) );
+		// the phase: the disc as a sphere facing us, lit from L — behind it at new moon, beside it at the quarters,
+		// from our side at full; waxing lit on the right. A crisp (toon) terminator; the dark side keeps a faint
+		// earthshine and hides the stars behind it
+		const disc = smoothstep( 0.99935, 0.9995, md );
+		const mRight = normalize( vec3( uMoonDir.z.negate(), 0, uMoonDir.x ).add( vec3( 1e-5, 0, 0 ) ) ), mUp = mRight.cross( uMoonDir ).negate();
+		const muv = vec2( dot( dir.sub( uMoonDir ), mRight ), dot( dir.sub( uMoonDir ), mUp ) ).div( 0.034 );
+		const mn = vec3( muv, float( 1 ).sub( dot( muv, muv ) ).max( 0 ).sqrt() );
+		const ph = uMoonAge.mul( Math.PI * 2 );
+		const litSide = smoothstep( - 0.04, 0.04, dot( mn, vec3( ph.sin(), 0, ph.cos().negate() ) ) );
+		const moonFace = vec3( 1.0, 0.97, 0.9 ).mul( smoothstep( - 0.25, 0.4, maria ).mul( - 0.3 ).add( 1 ) );
+		const moon = moonFace.mul( litSide.mul( 1.3 ).add( 0.025 ) ).mul( disc );
+		const sc = dir.mul( 150 ), cell = floor( sc ).add( 512 );
+		const hs = hash( cell.x.add( cell.y.mul( 1031 ) ).add( cell.z.mul( 1031 * 1031 ) ) );
+		const h2 = hash( cell.x.mul( 7 ).add( cell.y.mul( 3001 ) ).add( cell.z.mul( 977 ) ) );
+		const star = smoothstep( 0.3, 0.08, length( fract( sc ).sub( 0.5 ) ) ).mul( smoothstep( 0.988, 0.996, hs ) )
+			.mul( sin( world.time.mul( 2.3 ).add( h2.mul( 60 ) ) ).mul( 0.3 ).add( 0.7 ) ).mul( h2.mul( 1.6 ).add( 0.4 ) );
+		// (stars a little brighter on dark-moon nights)
+		const night = vec3( 0.9, 0.95, 1.1 ).mul( star ).mul( smoothstep( 0.03, 0.25, dir.y ) ).mul( float( 1 ).sub( disc ) ).mul( mix( 1.35, 0.85, uMoonLit ) ).add( moon ).mul( uNight );
+		let sky = skyColor( dir ).add( uSunCol.mul( 9 ).mul( smoothstep( 0.99955, 0.9997, dot( dir, uSunDir ) ) ).mul( uSkyDay ) ).add( night );
+		// by day, a pale moon: its lit side only, washed into the blue
+		sky = mix( sky, vec3( 0.93, 0.95, 1.0 ), disc.mul( litSide ).mul( float( 1 ).sub( uNight ) ).mul( 0.4 ).mul( smoothstep( 0.0, 0.08, uMoonDir.y ) ) );
+
+		// clouds (world.js cloudField): where the view ray meets the layer. Painted: a crisp edge, two toon tones —
+		// lit, or shaded where the cloud is thicker toward the sun (the field sampled 160 m that way) — a bright
+		// rim against the sun, warm at sunset, dark blue at night with a moonlit edge; far ones fade into the haze
+		const ct = float( CLOUD_ALT ).sub( uCamPos.y ).div( max( dir.y, 0.004 ) );
+		const hit = uCamPos.xz.add( dir.xz.mul( ct ) );
+		const detail = smoothstep( 14000, 5000, ct );
+		const cn = cloudField( hit, detail );
+		const toSun = normalize( uSunDir.xz.add( vec2( 1e-4, 0 ) ) );
+		const thick = smoothstep( 0.3, 0.36, cloudField( hit.add( toSun.mul( 160 ) ), detail ) );
+		const calpha = smoothstep( CLOUD_EDGE[ 0 ], CLOUD_EDGE[ 1 ], cn ).mul( smoothstep( 0.0, 0.06, dir.y ) ).mul( cloudsOn );
+		const sunset = float( 1 ).sub( smoothstep( 0.05, 0.4, uSunDir.y ) );
+		const lit = mix( vec3( 1.0, 0.99, 0.97 ), uSunCol.mul( vec3( 1.05, 0.95, 0.9 ) ), sunset.mul( 0.7 ) );
+		const shade = mix( vec3( 0.66, 0.73, 0.86 ), vec3( 0.62, 0.5, 0.58 ), sunset.mul( 0.8 ) );
+		let cc = mix( lit, shade, thick.mul( 0.85 ) );
+		const rim = smoothstep( CLOUD_EDGE[ 0 ], CLOUD_EDGE[ 0 ] + 0.025, cn ).mul( smoothstep( CLOUD_EDGE[ 1 ] + 0.04, CLOUD_EDGE[ 0 ] + 0.025, cn ) );
+		cc = cc.add( uSunCol.mul( rim.mul( pow( max( dot( dir, uSunDir ), 0 ), 6 ) ).mul( 0.9 ) ) );
+		const nightC = vec3( 0.05, 0.065, 0.1 ).add( vec3( 0.25, 0.3, 0.42 ).mul( rim.mul( 0.5 ).add( 0.15 ) ).mul( pow( max( dot( dir, uMoonDir ), 0 ), 3 ) ).mul( uMoonLit ) );
+		cc = mix( nightC, cc, smoothstep( - 0.03, 0.1, uSunDir.y ) ); // (not uSkyDay: it never quite reaches 0 at night)
+		const cloudHaze = smoothstep( 3000, 26000, ct ).mul( 0.85 );
+		cc = mix( cc, skyColor( normalize( vec3( dir.x, max( dir.y, 0.02 ).mul( 0.3 ), dir.z ) ) ), cloudHaze );
+		sky = mix( sky, cc, calpha );
+
+		// outlines: a pixel nearer than a neighbour by > 6 % of its depth (silhouette) or with a normal turning > ~40°
+		const z = perspectiveDepthToViewZ( d, uNear, uFar ).negate();
+		const nc = texture( normalTex, uv ).level( 0 );
+		const edge = float( 0 ).toVar();
+		for ( const [ ox, oy ] of [ [ 1, 0 ], [ - 1, 0 ], [ 0, 1 ], [ 0, - 1 ] ] ) {
+
+			const o = uv.add( px.mul( vec2( ox, oy ) ) );
+			const dn = texture( depthTex, o ).level( 0 ).x;
+			const zn = perspectiveDepthToViewZ( dn, uNear, uFar ).negate();
+			const nn = texture( normalTex, o ).level( 0 );
+			const sil = smoothstep( 0.04, 0.09, zn.sub( z ).div( z ) );
+			const crease = smoothstep( 0.82, 0.6, dot( nc.xyz, nn.xyz ) ).mul( float( 1 ).sub( nn.w ) );
+			edge.assign( max( edge, max( sil, crease ) ) );
+
+		}
+
+		const noLine = nc.w; // grass
+		const fade = float( 1 ).sub( smoothstep( 25, 110, z ) );
+		const line = edge.mul( float( 1 ).sub( noLine ) ).mul( fade ).mul( uOutlines );
+		let c = texture( colorTex, uv ).level( 0 ).rgb;
+		c = mix( c, c.mul( 0.28 ).add( vec3( 0.01, 0.012, 0.02 ) ), line.mul( 0.85 ) );
+		if ( aoMode_ > 0 ) {
+
+			const occ = mix( float( 1 ), aoDenoised.r, uAOStrength.mul( float( 1 ).sub( smoothstep( 60, 180, z ) ) ) );
+			if ( aoMode_ === 2 ) return vec4( vec3( select( isSky, float( 1 ), occ ) ), 1 );
+			c = c.mul( occ );
+
+		}
+
+		// aerial haze: distant land fades to the horizon blue (the layered look of far ranges); thinner with altitude
+		const hz = max( z.sub( 40 ), 0 ).div( uHaze ).mul( exp( max( dir.y.mul( z ), 0 ).div( - 900 ) ).mul( 0.6 ).add( 0.4 ) );
+		const haze = float( 1 ).sub( exp( hz.negate() ) );
+		const hazeCol = skyColor( normalize( vec3( dir.x, max( dir.y, 0.02 ).mul( 0.3 ), dir.z ) ) ).mul( 0.95 );
+		c = mix( c, hazeCol, min( haze, 0.97 ) );
+		let out = select( isSky, sky, c );
+
+		// height fog over everything (the sky too: 30 km of it toward the horizon); lit toward the sun / moon
+		const L = select( isSky, float( 30000 ), z.div( max( dot( dir, uCamFwd ), 0.05 ) ) );
+		const fog = float( 1 ).sub( exp( fogTau( uCamPos, dir, L ).negate() ) );
+		const toward = pow( max( dot( dir, uSunDir ), 0 ), 6 ).mul( uSkyDay ).mul( 0.8 );
+		const fogCol = hazeCol.mul( 1.02 ).add( uSunCol.mul( toward ) ).add( color( 0x8ea4d6 ).mul( pow( max( dot( dir, uMoonDir ), 0 ), 8 ).mul( 0.15 ).mul( uNight ).mul( uMoonLit ) ) );
+		out = mix( out, fogCol, fog );
+		// alpha: how open the sky is here (the sun shafts' mask and the flare use it)
+		return vec4( out, select( isSky, float( 1 ).sub( calpha ), float( 1 ) ) );
+
+	} )();
+	// (NoBlending: an opaque material's alpha is forced to 1 — this one carries how open the sky is)
+	const gradeQuads = [ 0, 1, 2 ].map( ( m ) => new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: gradeNode( m ), blending: THREE.NoBlending } ) ) );
+
+	const godrays = new GodRays( { depthTexture: depthTex, source: gradedRT.texture, width: W, height: H, skyAlpha: true } );
+	godrays.enabled = q.get( 'godrays' ) !== '0';
+	godrays.distance.value = 70;
+	godrays.intensity.value = 2.5;
+	godrays.halo.value = 0.55; // (the halo's blur is what whitened the view toward the sun)
+	godrays.setSun( new THREE.Vector3( 0, 1, 0 ), [ 0, 0, 0 ] );
+	for ( const [ k, u ] of [ [ 'grInt', 'intensity' ], [ 'grHalo', 'halo' ], [ 'grHaloPow', 'haloPower' ], [ 'grDecay', 'decay' ], [ 'grRadius', 'sunRadius' ], [ 'grDist', 'distance' ] ] ) if ( q.has( k ) ) godrays[ u ].value = Number( q.get( k ) );
+	let view = num( 'view', 0 ); // 1: the sun-shaft mask
+
+	const exposure = uniform( 1 );
+	// looking into the sun: glare — the exposure dips (an eye squinting) as the visible sun nears the middle of the view
+	// (uGlare, eased on the CPU from the terrain test: no flicker as leaves cross the disc) — and a lens flare: ghosts
+	// along the line from the sun through the middle of the frame, a thin halo ring and a horizontal streak, added
+	// after tone mapping, scaled by how much of the sun's disc the depth buffer shows as sky (12 taps)
+	const uSunUV = uniform( new THREE.Vector2( - 9, - 9 ) ), uFlare = uniform( 0 ), uGlare = uniform( 0 );
+	let flareOn = num( 'flare', 1 ) > 0;
+	const ASPECT = vec2( W / H, 1 );
+	const flare = Fn( () => {
+
+		let seen = float( 0 ), open = float( 0 );
+		for ( let i = 0; i < 12; i ++ ) {
+
+			const a = i / 12 * Math.PI * 2, r = i % 2 ? 0.006 : 0.012;
+			const t = uSunUV.add( vec2( Math.cos( a ) * r, Math.sin( a ) * r ).div( ASPECT ) );
+			const inside = t.x.greaterThan( 0 ).and( t.x.lessThan( 1 ) ).and( t.y.greaterThan( 0 ) ).and( t.y.lessThan( 1 ) );
+			const sa = texture( gradedRT.texture, t ).level( 0 ).a;
+			seen = seen.add( select( inside.and( texture( depthTex, t ).level( 0 ).x.greaterThanEqual( 1 ) ), sa.div( 12 ), float( 0 ) ) );
+			open = open.add( select( inside, sa, float( 1 ) ).div( 12 ) );
+
+		}
+
+		const p = screenUV.sub( 0.5 ).mul( ASPECT ), sp = uSunUV.sub( 0.5 ).mul( ASPECT );
+		let f = vec3( 0 );
+		for ( const [ k, r, col, a ] of [ [ 0.32, 0.03, [ 1, 0.8, 0.5 ], 0.13 ], [ - 0.22, 0.045, [ 1, 0.7, 0.35 ], 0.18 ], [ - 0.48, 0.075, [ 0.45, 0.85, 0.5 ], 0.09 ],
+			[ - 0.8, 0.13, [ 0.4, 0.6, 1 ], 0.06 ], [ - 1.15, 0.04, [ 1, 0.5, 0.45 ], 0.22 ], [ - 1.55, 0.2, [ 0.55, 0.7, 1 ], 0.045 ] ] ) {
+
+			const d = length( p.sub( sp.mul( k ) ) );
+			// a soft disc with a brighter rim
+			const disc = smoothstep( r, r * 0.75, d ).mul( 0.6 ).add( smoothstep( r * 0.7, r * 0.95, d ).mul( smoothstep( r * 1.05, r * 0.95, d ) ).mul( 0.5 ) );
+			f = f.add( vec3( ...col ).mul( disc.mul( a ) ) );
+
+		}
+
+		const ds = p.sub( sp ), dl = length( ds );
+		for ( const [ ch, off ] of [ [ vec3( 1, 0.3, 0.2 ), 0.0 ], [ vec3( 0.3, 1, 0.3 ), 0.008 ], [ vec3( 0.25, 0.35, 1 ), 0.016 ] ] ) f = f.add( ch.mul( exp( pow( dl.sub( 0.3 + off ).div( 0.01 ), 2 ).negate() ).mul( 0.035 ) ) );
+		f = f.add( vec3( 0.75, 0.85, 1 ).mul( exp( abs( ds.y ).mul( - 180 ) ).mul( exp( abs( ds.x ).mul( - 3 ) ) ).mul( 0.22 ) ) );
+		f = f.add( vec3( 1, 0.9, 0.75 ).mul( exp( dl.mul( - 14 ) ).mul( 0.18 ) ) ); // the glow on the lens around the sun
+		return vec4( f.mul( seen ).mul( uFlare ), open );
+
+	} );
+	const display = ( src ) => new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: Fn( () =>
+	{
+
+		const fl = flare(); // (rgb: the flare; a: how open the sky is over the sun — a cloud over it, no glare)
+		const graded = saturation( neutralToneMapping( texture( src, screenUV ).rgb, exposure.mul( float( 1 ).sub( uGlare.mul( fl.a ).mul( 0.35 ) ) ) ), 1.12 );
+		// golden hour: a warm grade over all (highlights a little gold, shadows a little rose)
+		return mix( graded, graded.mul( vec3( 1.08, 0.99, 0.84 ) ).add( vec3( 0.025, 0.008, 0 ) ), uGolden.mul( 0.8 ) ).add( fl.rgb );
+
+	} )() } ) );
+	const quads = { plain: display( gradedRT.texture ), shafts: display( godrays.output ),
+		mask: new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: vec3( texture( godrays.maskTarget.texture, screenUV ).r ) } ) ) };
+
+	// ---------------------------------------------------------------- lighting by time of day
+	let hour = cfg.time, timeRuns = false;
+	// days pass when the clock goes past midnight (time running, or [ ]); M / N: a day on / back
+	let day = 0;
+	const moon0 = num( 'moon', 0.45 ); // the moon's age at the start (0.45: waxing, nearly full)
+	const moonAge = () => ( ( ( moon0 + ( day + ( hour - cfg.time ) / 24 ) / LUNAR ) % 1 ) + 1 ) % 1;
+	// weather: how cloudy, drifting between clear spells and broken-to-heavy cloud over tens of minutes (two slow
+	// waves; faster while time runs), and thinner at night — mostly clear skies for the stars. cover= fixes it
+	leafLight.value = num( 'leafLight', leafLight.value );
+	let weatherClock = num( 'weather', 0 );
+	const fixedCover = q.has( 'cover' ) ? num( 'cover', 0.5 ) : null;
+	const updateWeather = () => {
+
+		const w = 0.5 + 0.32 * Math.sin( weatherClock / 430 + 2.2 ) + 0.2 * Math.sin( weatherClock / 170 + 4.4 );
+		const night = 1 - THREE.MathUtils.smoothstep( sunAt( hour ).dir.y, - 0.1, 0.05 );
+		cloudCover.value = fixedCover ?? THREE.MathUtils.smoothstep( w, 0.22, 0.95 ) * ( 1 - 0.7 * night );
+
+	};
+	updateWeather();
+
+	// is the sun / moon above the hills, seen from the eye? The steepest terrain slope along its compass direction
+	// (out to the map's edge, where hills ring it 30 m high) against its elevation; soft over its disc (~0.03 rad).
+	// The shadow map covers 70 m around the player only: without this, a sun set behind the far ridge still lit the
+	// valley, and its halo over the ridge still drew shafts ('light through the land')
+	const bodyVisible = ( dir, eye ) => {
+
+		const l = Math.hypot( dir.x, dir.z );
+		if ( l < 1e-3 ) return dir.y > 0 ? 1 : 0;
+		const dx = dir.x / l, dz = dir.z / l;
+		let slope = - Infinity;
+		for ( let t = 4; t < world.outer / 2; t *= 1.04 ) {
+
+			const x = eye.x + dx * t, z = eye.z + dz * t;
+			if ( Math.max( Math.abs( x ), Math.abs( z ) ) > world.outer / 2 ) break;
+			slope = Math.max( slope, ( world.heightAt( x, z ) - eye.y ) / t );
+
+		}
+
+		return THREE.MathUtils.smoothstep( Math.atan2( dir.y, l ) - Math.atan( slope ), - 0.025, 0.035 );
+
+	};
+
+	const hemi = scene.children.find( ( o ) => o.isHemisphereLight );
+	const SKY_ZEN_NIGHT = new THREE.Color( 0x0b1730 ), SKY_ZEN_DAY = new THREE.Color( 0x3f86d6 ), SKY_HOR_NIGHT = new THREE.Color( 0x1c2a44 ), SKY_HOR_DAY = new THREE.Color( 0xcfe6f2 ), SKY_HOR_GOLD = new THREE.Color( 0xf3c08a );
+	const HEMI_SKY = hemi.color.clone(), HEMI_GROUND = hemi.groundColor.clone(), GOLD_SKY = new THREE.Color( 0xffc89a ), GOLD_GROUND = new THREE.Color( 0x8a6a40 );
+	let sunVis = - 1, moonVis = - 1, keyBody = 'sun';
+	const applySun = ( dt = 0 ) => {
+
+		const age = moonAge();
+		const s = sunAt( hour ), m = moonAt( hour, age );
+		uMoonAge.value = age;
+		uMoonLit.value = moonLight( age );
+		const ease = ( v, target ) => ( v < 0 || dt === 0 ? target : v + ( target - v ) * Math.min( 1, dt * 8 ) );
+		sunVis = ease( sunVis, bodyVisible( s.dir, camera.position ) );
+		moonVis = ease( moonVis, bodyVisible( m.dir, camera.position ) );
+		uSunDir.value.copy( s.dir );
+		uSunCol.value.copy( s.col );
+		uMoonDir.value.copy( m.dir );
+		uSkyDay.value = THREE.MathUtils.smoothstep( s.dir.y, - 0.12, 0.08 );
+		uNight.value = 1 - THREE.MathUtils.smoothstep( s.dir.y, - 0.1, 0.02 );
+		// one shadowed light, the brighter of sun and moon (by elevation); they trade at dusk and dawn, when both are
+		// faint. The hills shade it per pixel (world.js terrain shadow, the whole map); the shafts are drawn from the
+		// eye, so they fade with what the eye sees of the sun or moon past the hills
+		const sunC = s.strength, moonC = m.strength * uNight.value;
+		const k = sunC >= moonC ? s : m, c = Math.max( sunC, moonC ), vis = k === s ? sunVis : moonVis;
+		keyBody = k === s ? 'sun' : 'moon';
+		sunDirUniform.value.copy( k.dir );
+		sun.color.copy( k.col );
+		sun.intensity = c;
+		sunColorUniform.value.copy( k.col ).multiplyScalar( Math.min( 1, c / 1.2 ) ); // rim light
+		hemi.intensity = 0.25 + 1.1 * uSkyDay.value;
+		// golden hour: the sky fill peach above and warm below
+		uGolden.value = s.golden * ( keyBody === 'sun' ? 1 : 0 );
+		hemi.color.copy( HEMI_SKY ).lerp( GOLD_SKY, uGolden.value * 0.6 );
+		// what the water reflects: the sky's zenith and horizon as painted (skyColor), the horizon warmed at golden hour
+		skyZenithUniform.value.copy( SKY_ZEN_NIGHT ).lerp( SKY_ZEN_DAY, uSkyDay.value );
+		skyHorizonUniform.value.copy( SKY_HOR_NIGHT ).lerp( SKY_HOR_DAY, uSkyDay.value ).lerp( SKY_HOR_GOLD, uGolden.value * 0.5 );
+		hemi.groundColor.copy( HEMI_GROUND ).lerp( GOLD_GROUND, uGolden.value * 0.5 );
+		// shafts from whichever lights the scene; the moon's boosted (its light is faint, its shafts are the point)
+		const e = c * vis * ( k === s ? 1 : 3 );
+		godrays.setSun( k.dir, [ k.col.r * e, k.col.g * e, k.col.b * e ] );
+		exposure.value = 1 + 1.5 * ( 1 - uSkyDay.value );
+
+	};
+
+	// shadow map around the player, snapped to its texels (no shimmer while walking)
+	const lightView = new THREE.Matrix4(), lightInv = new THREE.Matrix4(), tmp = new THREE.Vector3();
+	const placeSun = ( center ) => {
+
+		lightView.lookAt( new THREE.Vector3(), sunDirUniform.value.clone().negate(), new THREE.Vector3( 0, 1, 0 ) );
+		lightInv.copy( lightView ).invert();
+		tmp.copy( center ).applyMatrix4( lightInv );
+		const texel = ( sun.shadow.camera.right - sun.shadow.camera.left ) / sun.shadow.mapSize.x;
+		tmp.x = Math.round( tmp.x / texel ) * texel; tmp.y = Math.round( tmp.y / texel ) * texel;
+		tmp.applyMatrix4( lightView );
+		sun.target.position.copy( tmp );
+		sun.position.copy( tmp ).addScaledVector( sunDirUniform.value, 200 );
+		sun.target.updateMatrixWorld();
+
+	};
+
+	// ---------------------------------------------------------------- player
+	const player = { x: world.spawn.x, z: world.spawn.z, y: 0, vy: 0, yaw: world.spawn.yaw, pitch: 0.05, fly: false, keys: new Set(), onGround: true };
+	if ( q.has( 'pos' ) ) { const [ x, z ] = q.get( 'pos' ).split( ',' ).map( Number ); player.x = x; player.z = z; }
+	player.yaw = num( 'yaw', player.yaw ); player.pitch = num( 'pitch', player.pitch );
+	const groundAt = ( x, z ) => Math.max( world.heightAt( x, z ), SEA - 1.3 ); // (deeper water: wading at the surface)
+	player.y = groundAt( player.x, player.z );
+	if ( q.has( 'y' ) ) { player.fly = true; player.y += num( 'y', 0 ); }
+	const EYE = 1.65, RADIUS = 0.35;
+	const grid = new Map(), CELL = 8;
+	for ( const c of world.colliders ) {
+
+		const k = ( Math.floor( c[ 0 ] / CELL ) + 4096 ) * 8192 + Math.floor( c[ 1 ] / CELL ) + 4096;
+		if ( ! grid.has( k ) ) grid.set( k, [] );
+		grid.get( k ).push( c );
+
+	}
+
+	const collide = () => {
+
+		const cx = Math.floor( player.x / CELL ), cz = Math.floor( player.z / CELL );
+		for ( let i = - 1; i <= 1; i ++ ) for ( let j = - 1; j <= 1; j ++ ) for ( const [ x, z, r ] of grid.get( ( cx + i + 4096 ) * 8192 + cz + j + 4096 ) ?? [] ) {
+
+			const dx = player.x - x, dz = player.z - z, d = Math.hypot( dx, dz ), m = r + RADIUS;
+			if ( d < m && d > 1e-6 ) { player.x = x + dx / d * m; player.z = z + dz / d * m; }
+
+		}
+
+		const lim = world.half - 4;
+		player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim );
+
+	};
+
+	const update = ( dt ) => {
+
+		const k = player.keys, run = k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' );
+		const speed = player.fly ? ( run ? 160 : 20 ) : 4.5 * ( run ? 2.2 : 1 );
+		let fx = 0, fz = 0;
+		if ( k.has( 'KeyW' ) ) fz -= 1; if ( k.has( 'KeyS' ) ) fz += 1; if ( k.has( 'KeyA' ) ) fx -= 1; if ( k.has( 'KeyD' ) ) fx += 1;
+		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
+		player.x += ( fx * c + fz * s ) / len * speed * dt;
+		player.z += ( - fx * s + fz * c ) / len * speed * dt;
+		if ( ! player.fly ) collide();
+		else { const lim = world.half - 4; player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim ); }
+		const ground = groundAt( player.x, player.z );
+		if ( player.fly ) {
+
+			if ( k.has( 'Space' ) ) player.y += speed * dt;
+			if ( k.has( 'KeyC' ) ) player.y -= speed * dt;
+			player.y = Math.max( player.y, ground );
+
+		} else {
+
+			if ( player.onGround && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
+			player.vy -= 16 * dt;
+			player.y += player.vy * dt;
+			if ( player.y <= ground ) { player.y = ground; player.vy = 0; player.onGround = true; }
+			else if ( player.onGround && player.y - ground < 0.4 ) player.y = ground; // walking downhill
+
+		}
+
+	};
+
+	// ---------------------------------------------------------------- input
+	const canvas = renderer.domElement;
+	start.textContent = 'click to walk';
+	if ( q.get( 'overlay' ) === '0' ) { start.classList.add( 'hidden' ); help.style.display = 'none'; }
+	start.addEventListener( 'click', () => canvas.requestPointerLock() );
+	canvas.addEventListener( 'click', () => canvas.requestPointerLock() );
+	document.addEventListener( 'pointerlockchange', () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas ) );
+	document.addEventListener( 'mousemove', ( e ) => {
+
+		if ( document.pointerLockElement !== canvas ) return;
+		player.yaw -= e.movementX * 0.0022;
+		player.pitch = THREE.MathUtils.clamp( player.pitch - e.movementY * 0.0022, - 1.5, 1.5 );
+
+	} );
+	window.addEventListener( 'keydown', ( e ) => {
+
+		player.keys.add( e.code );
+		switch ( e.code ) {
+
+			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
+			case 'KeyT': timeRuns = ! timeRuns; break;
+			case 'KeyM': day ++; break;
+			case 'KeyN': day --; break;
+			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
+			case 'KeyV': view = 1 - view; break;
+			case 'KeyG': fogIndex = ( fogIndex + 1 ) % FOGS.length; applyFog(); break;
+			case 'KeyK': aoMode = ( aoMode + 1 ) % 3; break;
+			case 'KeyL': flareOn = ! flareOn; break;
+			case 'KeyU': cloudsOn.value = cloudsOn.value > 0 ? 0 : 1; break;
+			case 'KeyO': uOutlines.value = 1 - uOutlines.value; break;
+			case 'KeyH': help.style.display = help.style.display === 'none' ? '' : 'none'; break;
+			case 'Minus': case 'Equal': camera.far = THREE.MathUtils.clamp( camera.far * ( e.code === 'Equal' ? 2 : 0.5 ), 250, 32000 ); camera.updateProjectionMatrix(); uFar.value = camera.far; break;
+			case 'Comma': case 'Period': if ( pipeline.isMeshletDrawingPipeline ) pipeline.lodThreshold = THREE.MathUtils.clamp( pipeline.lodThreshold * ( e.code === 'Period' ? 2 : 0.5 ), 0.125, 64 ); break;
+			case 'KeyP': console.log( `pos=${ player.x.toFixed( 2 ) },${ player.z.toFixed( 2 ) }${ player.fly ? '&y=' + ( player.y - world.heightAt( player.x, player.z ) ).toFixed( 1 ) : '' }&yaw=${ player.yaw.toFixed( 3 ) }&pitch=${ player.pitch.toFixed( 3 ) }&time=${ hour.toFixed( 2 ) }` ); break;
+
+		}
+
+	} );
+	window.addEventListener( 'keyup', ( e ) => player.keys.delete( e.code ) );
+	window.addEventListener( 'blur', () => player.keys.clear() );
+
+	// ---------------------------------------------------------------- frame
+	const frame = () => {
+
+		camera.position.set( player.x, player.y + EYE, player.z );
+		camera.rotation.set( player.pitch, player.yaw, 0 );
+		camera.updateMatrixWorld();
+		uProjInv.value.copy( camera.projectionMatrixInverse );
+		uCamWorld.value.copy( camera.matrixWorld );
+		uCamPos.value.copy( camera.position );
+		camera.getWorldDirection( uCamFwd.value );
+		// the sun on screen (for the flare and glare)
+		tmp.copy( uSunDir.value ).multiplyScalar( 1000 ).add( camera.position ).project( camera );
+		const front = uSunDir.value.dot( uCamFwd.value ) > 0;
+		uSunUV.value.set( front ? tmp.x * 0.5 + 0.5 : - 9, front ? 0.5 - tmp.y * 0.5 : - 9 );
+		const day = horizonFade( uSunDir.value.y ) * ( keyBody === 'sun' ? 1 : 0 );
+		uFlare.value = flareOn ? day * sunVis * Math.min( 1, uSunCol.value.g * 1.4 ) : 0;
+		const centre = front ? 1 - THREE.MathUtils.smoothstep( Math.hypot( tmp.x * W / H, tmp.y ), 0.1, 1.3 ) : 0;
+		uGlare.value += ( day * sunVis * centre - uGlare.value ) * 0.12;
+		placeSun( camera.position );
+		world.updateTerrainShadow( renderer );
+		world.update( camera.position );
+
+		renderer.setRenderTarget( sceneRT );
+		renderer.setMRT( sceneMRT );
+		renderer.render( scene, camera );
+		renderer.setMRT( null );
+		renderer.setRenderTarget( gradedRT );
+		gradeQuads[ aoMode ].render( renderer );
+		renderer.setRenderTarget( null );
+		if ( view === 1 ) { const e = godrays.enabled; godrays.enabled = true; godrays.render( renderer, camera ); godrays.enabled = e; quads.mask.render( renderer ); return; }
+		godrays.render( renderer, camera );
+		( godrays.active ? quads.shafts : quads.plain ).render( renderer );
+
+	};
+
+	let last = performance.now(), fpsT = last, fpsN = 0, fps = 0, n = 0, cpuMs = 0;
+	const loop = () => {
+
+		if ( window.__pauseLoop ) { requestAnimationFrame( loop ); return; } // (tests drive frame() themselves)
+
+		const now = performance.now(), dt = Math.min( 0.05, ( now - last ) / 1000 );
+		last = now;
+		update( dt );
+		world.time.value += dt;
+		const hour0 = hour;
+		if ( player.keys.has( 'BracketLeft' ) || player.keys.has( 'BracketRight' ) || timeRuns ) {
+
+			hour += ( ( player.keys.has( 'BracketRight' ) ? 1.5 : 0 ) - ( player.keys.has( 'BracketLeft' ) ? 1.5 : 0 ) ) * dt + ( timeRuns ? 0.1 * dt : 0 );
+			if ( hour >= 24 ) { hour -= 24; day ++; } else if ( hour < 0 ) { hour += 24; day --; }
+
+		}
+
+		weatherClock += dt + Math.abs( ( ( hour - hour0 + 36 ) % 24 ) - 12 ) * 250; // (a game hour: 250 s of weather)
+		updateWeather();
+
+		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
+
+		const c0 = performance.now();
+		frame();
+		cpuMs = cpuMs * 0.9 + ( performance.now() - c0 ) * 0.1;
+		n ++; fpsN ++;
+		if ( now - fpsT > 500 ) { fps = fpsN * 1000 / ( now - fpsT ); fpsT = now; fpsN = 0; }
+		if ( n % 15 === 0 ) {
+
+			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
+			const hh = Math.floor( hour ), mm = Math.floor( ( hour - hh ) * 60 );
+			const ct = world.counts;
+			hud.textContent = [
+				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
+				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) }${ timeRuns ? ' (running)' : '' }   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
+				`view distance ${ ( camera.far / 1000 ).toFixed( camera.far < 1000 ? 2 : 1 ) } km   LOD threshold ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ ( player.y ).toFixed( 0 ) } m`,
+				`world ${ world.size / 1000 } km (terrain to ${ world.outer / 1000 } km): ${ ct.tiles } terrain tiles, ${ ( ct.terrainTris / 1e6 ).toFixed( 1 ) } M triangles at full detail   trees ${ ct.broadleaf + ct.conifer }   cacti ${ ct.cacti }   rocks ${ ct.rocks }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
+			].join( '\n' );
+
+		}
+
+		requestAnimationFrame( loop );
+
+	};
+
+	frame();
+	window.__forest = { renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
+	window.renderer = renderer; // tools/page-eval.mjs waits for it
+	requestAnimationFrame( loop );
+
+}
+
+main().catch( ( e ) => { console.error( e ); hud.textContent = String( e.stack ?? e ); start.textContent = 'error — see the top left'; } );
