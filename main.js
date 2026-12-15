@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale)  gputime=0 (no GPU timing)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -130,6 +130,9 @@ async function main() {
 	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
+	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose
+	const shadowSize = THREE.MathUtils.clamp( num( 'shadow', touch ? 2048 : 4096 ), 512, 8192 );
+	sun.shadow.mapSize.set( shadowSize, shadowSize );
 	// the player's character (character.js); without it (failed to load), first person only
 	start.textContent = 'loading the character…';
 	const here = BASE;
@@ -218,7 +221,7 @@ async function main() {
 	aoPass.thickness.value = 2;
 	aoPass.scale.value = num( 'aoScale', 1.4 );
 	const aoDenoised = denoise( aoPass.getTextureNode(), texture( sceneRT.depthTexture ), texture( sceneRT.textures[ 1 ] ), camera );
-	let aoMode = THREE.MathUtils.clamp( num( 'ao', 1 ), 0, 2 );
+	let aoMode = THREE.MathUtils.clamp( num( 'ao', touch ? 0 : 1 ), 0, 2 ); // (off by default on touch screens)
 	const uAOStrength = uniform( 0.85 );
 
 	const gradeNode = ( aoMode_ ) => Fn( () => {
@@ -641,6 +644,7 @@ async function main() {
 		{ label: 'grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], param: 'grass', def: cfg.grass },
 		{ label: 'grass wind', options: onOff, values: [ '0', '1' ], param: 'wind', def: '1' },
 		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: '1' },
+		{ label: 'shadow detail', options: [ '4096', '2048', '1024' ], values: [ '4096', '2048', '1024' ], param: 'shadow', def: String( shadowSize ) },
 		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
 		{ label: 'reset all', action: () => { location.replace( location.pathname ); }, text: 'defaults ↻' }
 	] );
@@ -861,7 +865,7 @@ async function main() {
 	start.textContent = touch ? 'tap to play' : 'click to walk';
 
 	frame();
-	window.__forest = { setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
+	window.__forest = { get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );
 
