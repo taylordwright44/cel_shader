@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  thin= (grass thins past this many m; default 10, low 7)  treeRing= (real trees this many 48 m chunks out; default 3, then impostors)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  treeRing= (real trees this many 48 m chunks out; default 3, then impostors)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -133,6 +133,11 @@ async function main() {
 	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose
 	const shadowSize = THREE.MathUtils.clamp( num( 'shadow', touch ? 2048 : 4096 ), 512, 8192 );
 	sun.shadow.mapSize.set( shadowSize, shadowSize );
+	// the shadow map redrawn every frame, or (touch screens) every 2nd: the biggest fixed cost of a frame on a phone
+	// (the light moves only on the frames it's redrawn, so the shadows never slide over a stale map); shadowEvery=
+	let shadowEvery = THREE.MathUtils.clamp( Math.round( num( 'shadowEvery', touch ? 2 : 1 ) ), 1, 4 );
+	sun.shadow.autoUpdate = false;
+	let shadowN = 0;
 	// the player's character (character.js); without it (failed to load), first person only
 	start.textContent = 'loading the character…';
 	const here = BASE;
@@ -639,6 +644,7 @@ async function main() {
 		{ label: 'outlines', options: onOff, get: () => uOutlines.value, set: ( i ) => { uOutlines.value = i; } },
 		{ label: 'clouds', options: onOff, get: () => ( cloudsOn.value > 0 ? 1 : 0 ), set: ( i ) => { cloudsOn.value = i; } },
 		{ label: 'lens flare', options: onOff, get: () => ( flareOn ? 1 : 0 ), set: ( i ) => { flareOn = i === 1; } },
+		{ label: 'shadow updates', options: [ 'every frame', 'every 2nd' ], get: () => shadowEvery - 1, set: ( i ) => { shadowEvery = i + 1; } },
 		{ label: 'sun shadows', options: onOff, get: () => ( sun.castShadow ? 1 : 0 ), set: ( i ) => { sun.castShadow = i === 1; } },
 		{ label: 'trees (test)', options: [ 'hidden', 'shown' ], get: () => ( world.treeMeshes[ 0 ]?.visible === false ? 0 : 1 ), set: ( i ) => { for ( const m of world.treeMeshes ) m.visible = i === 1; } },
 		{ label: 'fog', options: FOGS.map( ( f ) => f.name ), get: () => fogIndex, set: ( i ) => { fogIndex = i; applyFog(); } },
@@ -753,7 +759,7 @@ async function main() {
 		uFlare.value = flareOn ? day * sunVis * Math.min( 1, uSunCol.value.g * 1.4 ) : 0;
 		const centre = front ? 1 - THREE.MathUtils.smoothstep( Math.hypot( tmp.x * W / H, tmp.y ), 0.1, 1.3 ) : 0;
 		uGlare.value += ( day * sunVis * centre - uGlare.value ) * 0.12;
-		placeSun( camera.position );
+		if ( shadowN ++ % shadowEvery === 0 ) { placeSun( camera.position ); sun.shadow.needsUpdate = true; }
 		world.updateTerrainShadow( renderer );
 		world.update( camera.position );
 
