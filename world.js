@@ -10,7 +10,7 @@
 
 import * as THREE from 'three/webgpu';
 import { MeshToonNodeMaterial } from 'three/webgpu';
-import { normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt } from 'three/tsl';
+import { fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt } from 'three/tsl';
 import { createNoise3, fbm, mulberry32 } from './lib/noise.js';
 import { broadleafTree, coniferTree } from './trees.js';
 import { loadPack } from './pack.js';
@@ -217,7 +217,10 @@ function cactusGeometry() {
 
 // a patch of grass blades (the stylized-grass demo's blade): per blade bottom-left, bottom-right, middle-right,
 // middle-left, tip; three triangles, both windings (front faces only in the meshlet pipeline); normals up (the blades
-// shade like the ground under them). Origin at the patch centre, blades over size × size, heights 0.55–1 m
+// shade like the ground under them: the material says so, as the normal attribute holds the blade's root instead,
+// (x, 1, z) at all five vertices — the distance thinning collapses a blade onto it. Not uv: the meshlet pipeline can
+// bound (and so cull) a deformed position that reads only position and normal; any other attribute and it culls
+// nothing). Origin at the patch centre, blades over size × size, heights 0.55–1 m
 function bladePatch( rand, size, blades, from = 0, to = blades ) {
 
 	const W = 0.075, pos = [], nrm = [], idx = [];
@@ -231,7 +234,7 @@ function bladePatch( rand, size, blades, from = 0, to = blades ) {
 		pos.push( cx + ux * W / 2, 0, cz + uz * W / 2, cx - ux * W / 2, 0, cz - uz * W / 2 ); // bl, br
 		pos.push( cx - ux * W / 4, h / 2, cz - uz * W / 4, cx + ux * W / 4, h / 2, cz + uz * W / 4 ); // tr, tl
 		pos.push( cx + tx, h, cz + tz ); // tip
-		for ( let k = 0; k < 5; k ++ ) nrm.push( 0, 1, 0 );
+		for ( let k = 0; k < 5; k ++ ) nrm.push( cx, 1, cz );
 		idx.push( o, o + 1, o + 2, o + 2, o + 4, o + 3, o + 3, o, o + 2 ); // (the demo's triangles)
 		idx.push( o, o + 2, o + 1, o + 2, o + 3, o + 4, o + 3, o + 2, o ); // and their backs
 
@@ -370,7 +373,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -950,6 +953,22 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// (the eye as a plain uniform: the pipeline also evaluates positionNode in its culling pass, which has no camera)
 	const uEye = uniform( new THREE.Vector3() );
 	const wp = positionLocal; // (an instanced mesh's positionLocal includes the instance transform: ~world here)
+	// thinning with distance, per blade: a target density falling with the square of the distance past THIN m (the
+	// ground's screen area per m² falls about so), taken from the sets in reach (their fades); each blade has a stable
+	// random rank and shrinks away to a point once the share of its set's blades kept falls below it — collapsed, its
+	// triangles have no area and the GPU drops them before rasterizing (no ~1 px slivers on the horizon: the costliest
+	// triangles there are, 2 × 2 pixel quads shaded for a sliver, and binned per triangle on phones). The blades left
+	// widen up to 2× far away, so the field still reads as grass (the ground under it is painted the same)
+	const uThin = uniform( grassThin ?? ( grassLevel === 'low' ? 7 : 10 ) );
+	const rootG = normalGeometry.xz; // (the blade's root, bladePatch)
+	const rootW = wp.xz.sub( positionGeometry.xz.sub( rootG ) ); // (the instance shear leaves x and z as they are)
+	const bladeDist = distance( rootW, uEye.xz );
+	const growOf = ( set ) => smoothstep( set.fade[ 1 ], set.fade[ 0 ], bladeDist );
+	const inReach = SETS.reduce( ( a, set ) => a.add( growOf( set ).mul( set.to - set.from ) ), float( 0 ) );
+	const wanted = float( BLADES ).mul( min( 1, uThin.div( max( bladeDist, 0.01 ) ).pow( 2 ) ) );
+	const keep = min( 1, wanted.div( max( inReach, 1 ) ) );
+	const rank = fract( sin( dot( mod( rootW, 97 ), vec2( 12.9898, 78.233 ) ) ).mul( 43758.5453 ) );
+	const widen = clamp( pow( float( BLADES ).div( max( wanted, 1 ) ), 0.25 ), 1, 2 );
 	const grassSets = SETS.map( ( set ) => {
 
 		const geo = bladePatch( mulberry32( 5 ), PATCH, BLADES, set.from, set.to );
@@ -962,9 +981,12 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		}
 
 		const m = toon( { colorNode: grassColor, rimStrength: 0.15 } );
-		const grow = smoothstep( set.fade[ 1 ], set.fade[ 0 ], distance( wp.xz, uEye.xz ) );
-		const d = grassWind ? SWAY.mul( swayAt( wp.xz ) ).mul( bend ) : null;
-		m.positionNode = ( d ? wp.add( vec3( d.x, 0, d.y ) ) : wp ).sub( vec3( 0, positionGeometry.y.mul( float( 1 ).sub( grow ) ), 0 ) );
+		m.normalNode = cameraViewMatrix.mul( vec4( 0, 1, 0, 0 ) ).xyz; // (up, in view space: see bladePatch)
+		// k: the blade's size, 0 (gone: a point) … 1 — the set's fade at the ring's edge times the thinning
+		const k = growOf( set ).mul( smoothstep( rank.mul( 0.8 ), rank.add( 0.001 ), keep ) );
+		const d = grassWind ? SWAY.mul( swayAt( wp.xz ) ).mul( bend ) : vec2( 0 );
+		const xz = rootW.add( positionGeometry.xz.sub( rootG ).mul( k.mul( widen ) ) ).add( d.mul( k ) );
+		m.positionNode = vec3( xz.x, wp.y.sub( positionGeometry.y.mul( float( 1 ).sub( k ) ) ), xz.y );
 		const mesh = instanced( geo, m, [], null, null, { cast: false, capacity: GN * GN * PPC } );
 		mesh.frustumCulled = false;
 		return Object.assign( set, { mesh } );
