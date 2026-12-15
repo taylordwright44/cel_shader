@@ -717,6 +717,25 @@ async function main() {
 
 	};
 
+	// before the first frame, behind the loading text: build every geometry's meshlet clusters (otherwise built over
+	// the first seconds, the world meanwhile drawn without GPU culling: ~300 ms frames) and compile the scene's
+	// shaders in the background, for the scene pass's target and outputs (otherwise compiled in the first frames,
+	// twice — the standard pipeline's, then the meshlet pipeline's — stalling the GPU for seconds each time)
+	start.textContent = 'preparing shaders…';
+	camera.position.set( player.x, player.y + EYE, player.z );
+	camera.rotation.set( player.pitch, player.yaw, 0 );
+	camera.updateMatrixWorld();
+	if ( pipeline.isMeshletDrawingPipeline ) await pipeline.prepareAsync( scene, camera );
+	renderer.setRenderTarget( sceneRT );
+	renderer.setMRT( sceneMRT );
+	await renderer.compileAsync( scene, camera );
+	renderer.setMRT( null );
+	renderer.setRenderTarget( null );
+	// then a few whole frames, each waited for: what compileAsync doesn't reach (the shadow passes, the post chain,
+	// the terrain's shadow) compiles here, still behind the loading text
+	for ( let i = 0; i < 4; i ++ ) { frame(); await device.queue.onSubmittedWorkDone(); }
+	start.textContent = 'click to walk';
+
 	frame();
 	window.__forest = { setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
