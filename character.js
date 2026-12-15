@@ -1,7 +1,7 @@
 // The player's character: a VRM avatar (models/player.vrm, MToon toon materials through three-vrm's WebGPU
 // MToonNodeMaterial), animated procedurally on its normalized humanoid bones — no animation files: idle (breathing,
-// a slight sway), a walk and a run cycle driven by the distance travelled (the feet don't slide), a jump / fall pose
-// and a flying pose; hair and skirt by the model's spring bones; she blinks now and then.
+// a slight sway), a walk and a run cycle driven by the distance travelled (the feet don't slide), a jump / fall pose,
+// a flying pose, swimming (a crawl, treading water still), a crouch, a dodge roll, punches and a block; hair and skirt by the model's spring bones; she blinks now and then.
 //
 // Normalized VRM 1.0 bones rest at identity, axes aligned with the model, which faces +Z (+X is her left). Signs below:
 // a thigh or upper arm swings forward with a negative x rotation; a knee bends with a positive one; the spine leans
@@ -93,17 +93,40 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 	const B = {};
 	for ( const n of [ 'hips', 'spine', 'chest', 'upperChest', 'neck', 'head', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand', 'leftUpperLeg', 'rightUpperLeg', 'leftLowerLeg', 'rightLowerLeg', 'leftFoot', 'rightFoot' ] ) B[ n ] = bone( n );
 	const hipsY = B.hips.position.y;
+	// the fingers (where the model has them): curled into fists to fight
+	const fingers = [];
+	for ( const side of [ 'left', 'right' ] ) for ( const f of [ 'Index', 'Middle', 'Ring', 'Little' ] ) for ( const j of [ 'Proximal', 'Intermediate', 'Distal' ] ) {
+
+		const b = bone( side + f + j );
+		if ( b ) fingers.push( [ b, side === 'left' ? - 1 : 1 ] );
+
+	}
+	const thumbs = [];
+	for ( const side of [ 'left', 'right' ] ) for ( const j of [ 'Proximal', 'Distal' ] ) { const b = bone( side + 'Thumb' + j ); if ( b ) thumbs.push( [ b, side === 'left' ? - 1 : 1 ] ); }
 
 	// the pose state, eased between frames
-	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null };
+	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null,
+		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0 };
 	const v0 = vrm.meta?.metaVersion === '0', flip = v0 ? - 1 : 1, yaw0 = v0 ? Math.PI : 0;
 	const R = ( b, x = 0, y = 0, z = 0 ) => { if ( b ) b.rotation.set( x * flip, y, z * flip ); };
+	// toward a pose by w (0: as posed so far, 1: the pose): the moves are layered over the walk, run and the rest
+	const P = ( b, w, x = 0, y = 0, z = 0 ) => {
+
+		if ( ! b || w <= 1e-3 ) return;
+		b.rotation.x += ( x * flip - b.rotation.x ) * w; b.rotation.y += ( y - b.rotation.y ) * w; b.rotation.z += ( z * flip - b.rotation.z ) * w;
+
+	};
+	const sstep = ( a, b, x ) => THREE.MathUtils.smoothstep( x, a, b );
+	let thighL = 0.42, shinL = 0.42; // (measured from the model below)
+	const pivot = new THREE.Vector3();
 
 	/**
-	 * Poses and places her. `p`: the player ({ x, y, z, vy, onGround, fly }); `face`: the yaw to face when standing
-	 * still (first person: where the camera looks), else she turns toward where she moves.
+	 * Poses and places her. `p`: the player ({ x, y, z, vy, onGround, fly, swim, act }); act (main.js): { crouch,
+	 * roll (s left), rollT, punch (s since it began, or < 0), punchT, side (±1: which fist), block }. `face`: the yaw
+	 * to face when standing still (first person: where the camera looks), else she turns toward where she moves;
+	 * `aim`: face it even moving (fighting).
 	 */
-	const update = ( dt, p, { face = null } = {} ) => {
+	const update = ( dt, p, { face = null, aim = false } = {} ) => {
 
 		dt = Math.max( dt, 1e-4 );
 		const first = s.lastX === null || Math.hypot( p.x - s.lastX, p.z - s.lastZ ) > 5 || Math.abs( p.y - ( s.lastY ?? p.y ) ) > 5;
@@ -115,13 +138,24 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 		const speed = dist / dt;
 
 		// facing: toward the motion, or the given yaw
-		if ( dist > 1e-4 && speed > 0.3 ) s.yaw = angleDamp( s.yaw, Math.atan2( dx, dz ), 12, dt );
+		const a = p.act ?? {};
+		const rolling = a.roll > 0;
+		if ( aim && face !== null && ! rolling ) s.yaw = angleDamp( s.yaw, face, 16, dt );
+		else if ( dist > 1e-4 && speed > 0.3 ) s.yaw = angleDamp( s.yaw, Math.atan2( dx, dz ), rolling ? 30 : 12, dt );
 		else if ( face !== null ) s.yaw = angleDamp( s.yaw, face, 12, dt );
 
-		const ground = p.onGround && ! p.fly;
+		const swim = !! p.swim && ! p.fly;
+		const ground = p.onGround && ! p.fly && ! swim;
 		s.gait = damp( s.gait, ground ? THREE.MathUtils.smoothstep( speed, 0.2, 2.5 ) : 0, 10, dt );
 		s.run = damp( s.run, THREE.MathUtils.smoothstep( speed, 5, 9 ), 6, dt );
-		s.air = damp( s.air, ! ground && ! p.fly ? 1 : 0, 12, dt );
+		s.air = damp( s.air, ! ground && ! p.fly && ! swim ? 1 : 0, 12, dt );
+		s.swim = damp( s.swim, swim ? 1 : 0, 5, dt );
+		s.swimMove = damp( s.swimMove, swim ? sstep( 0.3, 1.8, speed ) : 0, 4, dt );
+		s.stroke += dt * ( 2.2 + s.swimMove * 2.4 );
+		s.crouch = damp( s.crouch, a.crouch ? 1 : 0, 12, dt );
+		const punching = a.punch >= 0;
+		s.fight = damp( s.fight, punching || a.block ? 1 : 0, punching ? 30 : 8, dt );
+		s.block = damp( s.block, a.block ? 1 : 0, 18, dt );
 		s.fly = damp( s.fly, p.fly ? 1 : 0, 6, dt );
 		// stride: one full cycle (two steps) per ~1.5 m walking, ~2.6 m running
 		s.phase += dist / ( 1.5 + s.run * 1.1 ) * Math.PI * 2;
@@ -164,14 +198,113 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 		// the hips bob twice a cycle, lower when running
 		B.hips.position.y = hipsY - ( 0.03 + 0.07 * run ) * g + Math.abs( cw ) * ( 0.03 + 0.04 * run ) * g + breathe * 0.004 - 0.05 * air;
 
+		// ---- the moves, layered over the above
+		// crouch: thighs forward, knees bent so the feet stay under her; the hips drop by what the bent legs lose
+		const c = s.crouch;
+		if ( c > 1e-3 ) {
+
+			const t1 = 0.85 * c, t2 = 1.6 * c;
+			for ( const [ up, lo, ft ] of [ [ B.leftUpperLeg, B.leftLowerLeg, B.leftFoot ], [ B.rightUpperLeg, B.rightLowerLeg, B.rightFoot ] ] ) {
+
+				if ( up ) up.rotation.x -= t1 * flip;
+				if ( lo ) lo.rotation.x += t2 * flip;
+				if ( ft ) ft.rotation.x -= ( t2 - t1 ) * 0.9 * flip;
+
+			}
+
+			B.hips.position.y -= ( thighL * ( 1 - Math.cos( t1 ) ) + shinL * ( 1 - Math.cos( t2 - t1 ) ) );
+			if ( B.spine ) B.spine.rotation.x += 0.45 * c * flip;
+			if ( B.neck ) B.neck.rotation.x -= 0.2 * c * flip;
+
+		}
+
+		// swimming: level in the water (the whole body pitched, below), a front crawl moving — the arms round in
+		// turn, a flutter kick — or treading water still: arms sculling, legs cycling, upright-ish
+		const sw2 = s.swim;
+		let pitch = 0, pivotH = 1.0;
+		if ( sw2 > 1e-3 ) {
+
+			const m = s.swimMove, k = s.stroke;
+			const crawl = ( ph ) => - 1.5 - 1.5 * Math.cos( ph ); // the arm overhead (−3) to by the hip (0) and round
+			P( B.leftUpperArm, sw2, crawl( k ) * m - 0.5 * ( 1 - m ), 0.25 * Math.sin( k * 2 ) * ( 1 - m ), - ( 0.25 * m + 0.75 * ( 1 - m ) ) );
+			P( B.rightUpperArm, sw2, crawl( k + Math.PI ) * m - 0.5 * ( 1 - m ), - 0.25 * Math.sin( k * 2 ) * ( 1 - m ), 0.25 * m + 0.75 * ( 1 - m ) );
+			P( B.leftLowerArm, sw2, 0, - 0.35 - 0.6 * ( 1 - m ), 0 ); P( B.rightLowerArm, sw2, 0, 0.35 + 0.6 * ( 1 - m ), 0 );
+			const kick = Math.sin( k * 2.5 ) * ( 0.3 * m + 0.45 * ( 1 - m ) );
+			P( B.leftUpperLeg, sw2, kick - 0.15 * ( 1 - m ), 0, 0 ); P( B.rightUpperLeg, sw2, - kick - 0.15 * ( 1 - m ), 0, 0 );
+			P( B.leftLowerLeg, sw2, 0.25 + 0.25 * Math.max( 0, Math.cos( k * 2.5 ) ) + 0.5 * ( 1 - m ), 0, 0 );
+			P( B.rightLowerLeg, sw2, 0.25 + 0.25 * Math.max( 0, - Math.cos( k * 2.5 ) ) + 0.5 * ( 1 - m ), 0, 0 );
+			P( B.leftFoot, sw2, 0.5, 0, 0 ); P( B.rightFoot, sw2, 0.5, 0, 0 );
+			P( B.spine, sw2, 0, Math.sin( k ) * 0.15 * m, 0 ); P( B.chest, sw2, 0, Math.sin( k ) * 0.1 * m, 0 );
+			P( B.neck, sw2, - 0.45 * m - 0.1, 0, 0 ); P( B.head, sw2, - 0.4 * m - 0.05, 0, 0 );
+			pitch += ( 1.25 * m + 0.3 * ( 1 - m ) ) * sw2;
+			pivotH += 0.36 * sw2; // (her back at the surface: her head, shoulders and strokes out of the water)
+			B.hips.position.y += ( hipsY - B.hips.position.y ) * sw2 + Math.sin( k * 2 ) * 0.02 * ( 1 - m ) * sw2; // (no stride bob)
+
+		}
+
+		// fighting: fists up (a guard) while punching or blocking; a block: both forearms up before the face; a
+		// punch: one fist straight out (fast out, a moment held, back), the body turning into it
+		const f = s.fight * ( 1 - sw2 );
+		if ( f > 1e-3 ) {
+
+			const bl = s.block;
+			P( B.leftUpperArm, f, - 0.75 - 0.6 * bl, 0, - 0.95 + 0.55 * bl );
+			P( B.rightUpperArm, f, - 0.75 - 0.6 * bl, 0, 0.95 - 0.55 * bl );
+			P( B.leftLowerArm, f, 0, - 2.0 - 0.35 * bl, 0 ); P( B.rightLowerArm, f, 0, 2.0 + 0.35 * bl, 0 );
+			P( B.leftHand, f, 0, 0, 0 ); P( B.rightHand, f, 0, 0, 0 );
+			if ( B.spine ) B.spine.rotation.x += ( 0.08 + 0.1 * bl ) * f * flip;
+			if ( B.neck ) B.neck.rotation.x -= 0.05 * bl * f * flip;
+			if ( a.punch >= 0 ) {
+
+				const t = a.punch / a.punchT;
+				const w = sstep( 0, 0.32, t ) * ( 1 - sstep( 0.55, 1, t ) );
+				const L = a.side < 0; // (her left fist)
+				// (down from the T-pose first, z, then forward, x: the arm straight out before her at the shoulder)
+				P( L ? B.leftUpperArm : B.rightUpperArm, w, - 1.5, 0, L ? - 1.45 : 1.45 );
+				P( L ? B.leftLowerArm : B.rightLowerArm, w, 0, L ? - 0.08 : 0.08, 0 );
+				const turn = ( L ? - 1 : 1 ) * 0.45 * w;
+				if ( B.spine ) B.spine.rotation.y += turn * 0.55;
+				if ( B.chest ) B.chest.rotation.y += turn * 0.45;
+				if ( B.neck ) B.neck.rotation.y -= turn * 0.6;
+				if ( B.spine ) B.spine.rotation.x += 0.1 * w * flip;
+
+			}
+
+		}
+
+		// fists
+		const fist = Math.max( s.fight * ( 1 - sw2 ), a.roll > 0 ? 1 : 0 );
+		for ( const [ b, sg ] of fingers ) R( b, 0, 0, sg * 1.25 * fist );
+		for ( const [ b, sg ] of thumbs ) R( b, 0.7 * fist, - sg * 0.5 * fist, sg * 0.3 * fist ); // (folded over the fingers)
+
+		// the dodge roll: tucked (knees to the chest, chin down, arms round the shins), the whole body turning once
+		// forward about her middle
+		if ( a.roll > 0 ) {
+
+			const t = 1 - a.roll / a.rollT;
+			const k = sstep( 0, 0.18, t ) * ( 1 - sstep( 0.78, 1, t ) );
+			P( B.leftUpperLeg, k, - 2.3, 0, 0 ); P( B.rightUpperLeg, k, - 2.3, 0, 0 );
+			P( B.leftLowerLeg, k, 2.6, 0, 0 ); P( B.rightLowerLeg, k, 2.6, 0, 0 );
+			P( B.spine, k, 0.6, 0, 0 ); P( B.chest, k, 0.35, 0, 0 ); P( B.neck, k, 0.4, 0, 0 ); P( B.head, k, 0.2, 0, 0 );
+			P( B.leftUpperArm, k, - 1.0, 0, - 1.35 ); P( B.rightUpperArm, k, - 1.0, 0, 1.35 );
+			P( B.leftLowerArm, k, 0, - 1.2, 0 ); P( B.rightLowerArm, k, 0, 1.2, 0 );
+			const e = t < 0.5 ? 2 * t * t : 1 - 2 * ( 1 - t ) * ( 1 - t );
+			pitch += Math.PI * 2 * THREE.MathUtils.clamp( ( e - 0.08 ) / 0.84, 0, 1 );
+			pivotH = 0.55;
+			B.hips.position.y -= 0.15 * k;
+
+		}
+
 		// blinking
 		s.blinkT -= dt;
 		if ( s.blinkT < 0 ) { s.blink = 1; s.blinkT = 2 + Math.random() * 4; }
 		s.blink = Math.max( 0, s.blink - dt * 7 );
 		vrm.expressionManager?.setValue( 'blink', Math.sin( Math.min( 1, s.blink ) * Math.PI ) );
 
-		vrm.scene.position.set( p.x, p.y, p.z );
-		vrm.scene.rotation.set( 0, s.yaw + yaw0, 0 );
+		// pitched (swimming, rolling) about a point pivotH up her middle
+		vrm.scene.rotation.set( pitch * flip, s.yaw + yaw0, 0, 'YXZ' );
+		pivot.set( 0, pivotH, 0 ).applyEuler( vrm.scene.rotation );
+		vrm.scene.position.set( p.x - pivot.x, p.y + pivotH - pivot.y, p.z - pivot.z );
 		physicsFrame.position.set( p.x, p.y * 0.5, p.z ); // (her ground motion cancelled; half of up and down kept: jumps, landings)
 		physicsFrame.updateMatrixWorld();
 		if ( first && sbm ) { vrm.humanoid.update(); vrm.scene.updateMatrixWorld( true ); sbm.reset(); } // (placed or teleported: the physics starts at rest)
@@ -186,9 +319,11 @@ export async function loadCharacter( url, renderer, { light = null } = {} ) {
 	// her eyes' height (the camera in first person), from the rest pose
 	vrm.scene.updateMatrixWorld( true );
 	const eyeHeight = ( bone( 'leftEye' ) ?? B.head ).getWorldPosition( new THREE.Vector3() ).y + ( bone( 'leftEye' ) ? 0 : 0.08 );
+	const wp = ( b ) => b.getWorldPosition( new THREE.Vector3() );
+	if ( B.leftUpperLeg && B.leftLowerLeg && B.leftFoot ) { thighL = wp( B.leftUpperLeg ).distanceTo( wp( B.leftLowerLeg ) ); shinL = wp( B.leftLowerLeg ).distanceTo( wp( B.leftFoot ) ); }
 
 	const dispose = () => { vrm.scene.removeFromParent(); VRMUtils.deepDispose( vrm.scene ); };
 
-	return { vrm, object: vrm.scene, update, dispose, setFirstPerson, eyeHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; } };
+	return { vrm, object: vrm.scene, update, dispose, setFirstPerson, eyeHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
 
 }

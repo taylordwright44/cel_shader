@@ -2,7 +2,8 @@
 // - left side: a joystick, resting at the bottom left; it jumps to where the thumb lands on the left half; tilt to
 //   walk, push to the rim to run
 // - right side: drag to look around
-// - buttons: jump (in flight: up), fly, third / first person (the clock and the readout take taps: main.js)
+// - buttons: jump (in flight: up), fly, third / first person; punch, block (held), dodge roll, crouch (on / off)
+//   (the clock and the readout take taps: main.js)
 // Pointer events with pointerType 'touch' (each finger its own pointer), so the two thumbs work at once.
 
 export const isTouch = () => new URLSearchParams( location.search ).get( 'touch' ) === '1' ||
@@ -13,8 +14,9 @@ export const isTouch = () => new URLSearchParams( location.search ).get( 'touch'
  * @param {Object} o.player — its `stick` ({ x, y, run }) is written; `keys` gets 'Space' while jump is held
  * @param {Function} o.look — ( dx, dy ) in pixels
  * @param {Function} o.toggleView, o.toggleFly
+ * @param {Object} o.moves — main.js: punch(), roll(), block( on ), crouch() → on
  */
-export function setupTouch( { player, look, toggleView, toggleFly } ) {
+export function setupTouch( { player, look, toggleView, toggleFly, moves } ) {
 
 	document.body.classList.add( 'touch' );
 	const ui = document.createElement( 'div' );
@@ -24,7 +26,11 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 		<div class="stick rest"><div class="knob"></div></div>
 		<button class="btn jump" aria-label="jump">⤒</button>
 		<button class="btn fly" aria-label="fly">✈</button>
-		<button class="btn view" aria-label="third or first person">👁</button>`;
+		<button class="btn view" aria-label="third or first person">👁</button>
+		<button class="btn punch" aria-label="punch">✊</button>
+		<button class="btn block" aria-label="block">⛨</button>
+		<button class="btn roll" aria-label="dodge roll">↻</button>
+		<button class="btn crouch" aria-label="crouch">⤓</button>`;
 	document.body.appendChild( ui );
 	const stick = ui.querySelector( '.stick' ), knob = ui.querySelector( '.knob' );
 	const R = 56; // the stick's reach, px
@@ -92,6 +98,10 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 	hold( ui.querySelector( '.jump' ), () => player.keys.add( 'Space' ), () => player.keys.delete( 'Space' ) );
 	hold( ui.querySelector( '.fly' ), () => { toggleFly(); ui.querySelector( '.fly' ).classList.toggle( 'active', player.fly ); } );
 	hold( ui.querySelector( '.view' ), toggleView );
+	hold( ui.querySelector( '.punch' ), moves.punch );
+	hold( ui.querySelector( '.block' ), () => moves.block( true ), () => moves.block( false ) );
+	hold( ui.querySelector( '.roll' ), moves.roll );
+	hold( ui.querySelector( '.crouch' ), () => ui.querySelector( '.crouch' ).classList.toggle( 'active', moves.crouch() ) );
 
 	// no page scrolling, zooming or long-press menus while playing
 	for ( const t of [ 'touchstart', 'touchmove' ] ) document.addEventListener( t, ( e ) => { if ( e.target.closest?.( '#touch, canvas' ) ) e.preventDefault(); }, { passive: false } );

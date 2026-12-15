@@ -12,7 +12,7 @@
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
 //      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
-// Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
+// Keys: WASD move, Shift run (×8 flying), Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
 //      , . LOD threshold, P print pose, I menu, H help
 // V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
@@ -52,7 +52,7 @@ const cfg = {
 	wind: q.get( 'wind' ) !== '0', // grass and flowers swaying
 	impostors: ( q.get( 'impostors' ) ?? ( touch ? '1' : '0' ) ) === '1' // far trees as impostors (forest.js): touch screens
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I menu · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', 'C crouch (hold) · Z dodge roll · left click punch · right click block (hold) · swim in deep water', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I menu · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -514,14 +514,19 @@ async function main() {
 	};
 
 	// ---------------------------------------------------------------- player
-	const player = { x: world.spawn.x, z: world.spawn.z, y: 0, vy: 0, yaw: world.spawn.yaw, pitch: 0.05, fly: false, keys: new Set(), onGround: true };
+	const player = { x: world.spawn.x, z: world.spawn.z, y: 0, vy: 0, yaw: world.spawn.yaw, pitch: 0.05, fly: false, keys: new Set(), onGround: true, swim: false, crouchK: 0,
+		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
+		// its direction), punches (left click: s since it began, which fist), a block (right button held)
+		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false } };
+	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
+	const SWIM_DEPTH = 1.3;
 	if ( q.has( 'pos' ) ) { const [ x, z ] = q.get( 'pos' ).split( ',' ).map( Number ); player.x = x; player.z = z; }
 	player.yaw = num( 'yaw', player.yaw ); player.pitch = num( 'pitch', player.pitch );
 	// the ground under the player: the terrain (in deeper water: wading at the surface), or a bridge's deck when the
 	// player is on it or above it (a step's height below it counts: up a ramp) — not when wading under its arches
 	const groundAt = ( x, z, y = Infinity ) => {
 
-		const g = Math.max( world.heightAt( x, z ), SEA - 1.3 ), d = world.deckAt( x, z );
+		const g = Math.max( world.heightAt( x, z ), SEA - SWIM_DEPTH ), d = world.deckAt( x, z );
 		return d > g && y > d - 0.7 ? d : g;
 
 	};
@@ -591,16 +596,32 @@ async function main() {
 
 	const update = ( dt ) => {
 
-		const k = player.keys, st = player.stick, run = k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false );
-		const speed = player.fly ? ( run ? 160 : 20 ) : 4.5 * ( run ? 2.2 : 1 );
+		const k = player.keys, st = player.stick, a = player.act;
+		a.crouch = ! player.fly && ! player.swim && ( k.has( 'KeyC' ) || a.crouchToggle );
+		const fighting = a.block || a.punch >= 0;
+		const run = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch && ! a.block;
+		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 2 : 4.5 * ( run ? 2.2 : 1 ) * ( fighting ? 0.5 : 1 );
+		if ( a.punch >= 0 && ( a.punch += dt ) > a.punchT ) a.punch = - 1;
+		player.crouchK += ( ( a.crouch ? 1 : 0 ) - player.crouchK ) * ( 1 - Math.exp( - 12 * dt ) );
 		let fx = 0, fz = 0;
 		if ( k.has( 'KeyW' ) ) fz -= 1; if ( k.has( 'KeyS' ) ) fz += 1; if ( k.has( 'KeyA' ) ) fx -= 1; if ( k.has( 'KeyD' ) ) fx += 1;
 		// keys: full speed; the touch joystick (touch.js): as far as it's tilted (a small dead zone)
 		let amount = fx || fz ? 1 : 0;
 		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
-		player.x += ( fx * c + fz * s ) / len * speed * amount * dt;
-		player.z += ( - fx * s + fz * c ) / len * speed * amount * dt;
+		if ( a.roll > 0 ) {
+
+			// rolling: its own direction, a burst easing off; the keys wait
+			const v = 8 * ( 1 - 0.65 * ( 1 - a.roll / a.rollT ) );
+			player.x += a.rx * v * dt; player.z += a.rz * v * dt;
+			a.roll = Math.max( 0, a.roll - dt );
+
+		} else {
+
+			player.x += ( fx * c + fz * s ) / len * speed * amount * dt;
+			player.z += ( - fx * s + fz * c ) / len * speed * amount * dt;
+
+		}
 		if ( ! player.fly ) collide();
 		else { const lim = world.half - 4; player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim ); }
 		const ground = groundAt( player.x, player.z, player.y );
@@ -612,18 +633,53 @@ async function main() {
 
 		} else {
 
-			if ( player.onGround && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
 			player.vy -= 16 * dt;
 			player.y += player.vy * dt;
 			if ( player.y <= ground ) { player.y = ground; player.vy = 0; player.onGround = true; }
 			else if ( player.onGround && player.y - ground < 0.4 ) player.y = ground; // walking downhill
+			// deep water (the ground there is the wading depth): swimming, unless on a bridge's deck
+			player.swim = SEA - world.heightAt( player.x, player.z ) > SWIM_DEPTH && player.y <= SEA - SWIM_DEPTH + 0.01 && world.deckAt( player.x, player.z ) < player.y - 0.7;
+			if ( player.swim ) a.roll = 0;
 
 		}
 
 	};
 
+	// the moves' starts
+	const moves = {
+		punch: () => { const a = player.act; if ( player.fly || player.swim || a.roll > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) ) return; a.punch = 0; a.side = - a.side; },
+		roll: () => {
+
+			const a = player.act;
+			if ( player.fly || player.swim || ! player.onGround || a.roll > 0 ) return;
+			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
+			const k = player.keys, st = player.stick;
+			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
+			if ( ! fx && ! fz && st && Math.hypot( st.x, st.y ) > 0.12 ) { fx = st.x; fz = st.y; }
+			const s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
+			let rx = fx * c + fz * s, rz = - fx * s + fz * c;
+			if ( ! fx && ! fz ) { const y = hero?.yaw ?? player.yaw + Math.PI; rx = Math.sin( y ); rz = Math.cos( y ); }
+			const l = Math.hypot( rx, rz ) || 1;
+			a.rx = rx / l; a.rz = rz / l; a.roll = a.rollT; a.punch = - 1;
+
+		},
+		block: ( on ) => { player.act.block = on; },
+		crouch: () => { player.act.crouchToggle = ! player.act.crouchToggle; return player.act.crouchToggle; }
+	};
+
 	// ---------------------------------------------------------------- input
 	const canvas = renderer.domElement;
+	// mouse (captured): left punches, right (held) blocks
+	canvas.addEventListener( 'mousedown', ( e ) => {
+
+		if ( document.pointerLockElement !== canvas ) return;
+		if ( e.button === 0 ) moves.punch();
+		if ( e.button === 2 ) moves.block( true );
+
+	} );
+	window.addEventListener( 'mouseup', ( e ) => { if ( e.button === 2 ) moves.block( false ); } );
+	canvas.addEventListener( 'contextmenu', ( e ) => e.preventDefault() );
 	start.textContent = touch ? 'tap to play' : 'click to walk';
 	if ( q.get( 'overlay' ) === '0' ) { start.classList.add( 'hidden' ); help.style.display = 'none'; }
 	// mouse: a click captures the pointer (pointer lock), Esc frees it and the overlay returns. Never on a touch
@@ -754,7 +810,8 @@ async function main() {
 			player,
 			look: ( dx, dy ) => { player.yaw -= dx * 0.006; player.pitch = THREE.MathUtils.clamp( player.pitch - dy * 0.006, - 1.5, 1.5 ); },
 			toggleView: () => setView( ! thirdPerson ),
-			toggleFly: () => { player.fly = ! player.fly; player.vy = 0; }
+			toggleFly: () => { player.fly = ! player.fly; player.vy = 0; },
+			moves
 		} );
 
 	}
@@ -771,6 +828,7 @@ async function main() {
 		switch ( e.code ) {
 
 			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
+			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyT': cycleTime(); break;
 			case 'KeyI': toggleMenu(); break;
 			case 'KeyM': day ++; break;
@@ -792,7 +850,7 @@ async function main() {
 
 	} );
 	window.addEventListener( 'keyup', ( e ) => player.keys.delete( e.code ) );
-	window.addEventListener( 'blur', () => player.keys.clear() );
+	window.addEventListener( 'blur', () => { player.keys.clear(); moves.block( false ); } );
 
 	// ---------------------------------------------------------------- frame
 	const frame = () => {
@@ -801,7 +859,7 @@ async function main() {
 
 			const pitch = THREE.MathUtils.clamp( player.pitch - CAM_TILT, - 1.25, 0.9 ), cp = Math.cos( pitch );
 			const fx = - Math.sin( player.yaw ) * cp, fy = Math.sin( pitch ), fz = - Math.cos( player.yaw ) * cp;
-			const tx = player.x, ty = player.y + CAM_HEIGHT, tz = player.z;
+			const tx = player.x, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK, tz = player.z;
 			let d = CAM_DIST;
 			for ( let i = 1; i <= 24; i ++ ) {
 
@@ -815,7 +873,7 @@ async function main() {
 
 		} else {
 
-			camera.position.set( player.x, player.y + EYE, player.z );
+			camera.position.set( player.x, player.y + EYE - 0.55 * player.crouchK, player.z );
 			camera.rotation.set( player.pitch, player.yaw, 0 );
 
 		}
@@ -873,7 +931,8 @@ async function main() {
 		last = now;
 		update( dt );
 		frameDt = dt;
-		hero?.update( dt, player, { face: thirdPerson ? null : player.yaw + Math.PI } );
+		const aim = player.act.block || player.act.punch >= 0;
+		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : player.yaw + Math.PI, aim } );
 		world.time.value += dt;
 		const hour0 = hour;
 		if ( player.keys.has( 'BracketLeft' ) || player.keys.has( 'BracketRight' ) || speed > 0 ) {
