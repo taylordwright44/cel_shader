@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  thin= (grass thins past this many m; default 10, low 7)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  thin= (grass thins past this many m; default 10, low 7)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -38,7 +38,7 @@ const touch = isTouch();
 // (touch: always landscape — the game asks for it, and covers a portrait screen with "turn your phone")
 const vw = touch ? Math.max( innerWidth, innerHeight ) : innerWidth, vh = touch ? Math.min( innerWidth, innerHeight ) : innerHeight;
 // (res=: a fraction of that, e.g. 0.5; the menu's Resolution)
-const dpr = devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) ) * THREE.MathUtils.clamp( num( 'res', 1 ), 0.25, 1 );
+const dpr = devicePixelRatio, fit = Math.min( 1, 1920 / ( vw * dpr ), 1080 / ( vh * dpr ) ) * THREE.MathUtils.clamp( num( 'res', touch ? 0.75 : 1 ), 0.25, 1 ); // (touch screens: 75 %)
 const cfg = {
 	width: num( 'width', Math.round( vw * dpr * fit / 2 ) * 2 ),
 	height: num( 'height', Math.round( vh * dpr * fit / 2 ) * 2 ),
@@ -183,7 +183,7 @@ async function main() {
 		return a.mul( select( abs( k ).lessThan( 1e-5 ), L, slant ) );
 
 	};
-	const uOutlines = uniform( q.get( 'outlines' ) === '0' ? 0 : 1 );
+	const uOutlines = uniform( ( q.get( 'outlines' ) ?? ( touch ? '0' : '1' ) ) === '0' ? 0 : 1 ); // (off by default on touch screens: at their lower resolution the lines turn jagged first)
 	const uSkyDay = uniform( 1 ); // 0 at night
 	const uGolden = uniform( 0 ); // golden hour (sunAt)
 
@@ -329,7 +329,7 @@ async function main() {
 	const gradeQuads = [ 0, 1, 2 ].map( ( m ) => new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: gradeNode( m ), blending: THREE.NoBlending } ) ) );
 
 	const godrays = new GodRays( { depthTexture: depthTex, source: gradedRT.texture, width: W, height: H, skyAlpha: true } );
-	godrays.enabled = q.has( 'godrays' ) ? q.get( 'godrays' ) !== '0' : ! touch; // (off by default on touch screens)
+	godrays.enabled = q.get( 'godrays' ) !== '0';
 	godrays.distance.value = 70;
 	godrays.intensity.value = 2.5;
 	godrays.halo.value = 0.55; // (the halo's blur is what whitened the view toward the sun)
@@ -645,7 +645,7 @@ async function main() {
 		{ heading: 'performance (reload)' },
 		{ label: 'grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], param: 'grass', def: cfg.grass },
 		{ label: 'grass wind', options: onOff, values: [ '0', '1' ], param: 'wind', def: '1' },
-		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: '1' },
+		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: touch ? '0.75' : '1' },
 		{ label: 'shadow detail', options: [ '4096', '2048', '1024' ], values: [ '4096', '2048', '1024' ], param: 'shadow', def: String( shadowSize ) },
 		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
 		{ label: 'reset all', action: () => { location.replace( location.pathname ); }, text: 'defaults ↻' }
