@@ -56,6 +56,10 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&pos=-760,-3150&ya
 - **Player character** (`models/player.vrm`): pixiv's "VRM1_Constraint_Twist_Sample", (c) 2022 pixiv Inc., from the
   [VRM samples](https://github.com/vrm-c/vrm-specification/tree/master/samples), under the
   [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) (its terms: avatar use by anyone, commercial use,
-  modification and redistribution allowed). Swap in your own VRM (e.g. from VRoid Studio) at the same path.
+  modification and redistribution allowed).
+
+**Changing the character:** any VRM (0.x or 1.0, e.g. from VRoid Studio or VRoid Hub) works. Drop a `.vrm` file
+on the page to swap it in live, or put it in `models/` and open `?avatar=<file name without .vrm>`; replacing
+`models/player.vrm` changes the default. Check each model's terms before committing it to a public repo.
 - **Models** in `models/` (trees, bushes, flowers, lantern, bridge) come from the "SG Environment Asset Pack". Its
   zip came with no licence; check the pack's terms before redistributing them.

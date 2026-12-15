@@ -6,6 +6,9 @@
 // Normalized VRM 1.0 bones rest at identity, axes aligned with the model, which faces +Z (+X is her left). Signs below:
 // a thigh or upper arm swings forward with a negative x rotation; a knee bends with a positive one; the spine leans
 // forward with a positive one; the upper arms come down from the T-pose with −z (left) / +z (right).
+// A VRM 0.x model faces −Z, its normalized bones too: three-vrm turns its scene half a turn (rotateVRM0), and
+// its bone rotations about x and z flip sign (as three-vrm's Mixamo retargeting example does) — so any VRM, 0.x or
+// 1.0, takes the same poses.
 
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -33,7 +36,8 @@ export async function loadCharacter( url ) {
 
 	// the pose state, eased between frames
 	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null };
-	const R = ( b, x = 0, y = 0, z = 0 ) => { if ( b ) b.rotation.set( x, y, z ); };
+	const v0 = vrm.meta?.metaVersion === '0', flip = v0 ? - 1 : 1, yaw0 = v0 ? Math.PI : 0;
+	const R = ( b, x = 0, y = 0, z = 0 ) => { if ( b ) b.rotation.set( x * flip, y, z * flip ); };
 
 	/**
 	 * Poses and places her. `p`: the player ({ x, y, z, vy, onGround, fly }); `face`: the yaw to face when standing
@@ -105,7 +109,7 @@ export async function loadCharacter( url ) {
 		vrm.expressionManager?.setValue( 'blink', Math.sin( Math.min( 1, s.blink ) * Math.PI ) );
 
 		vrm.scene.position.set( p.x, p.y, p.z );
-		vrm.scene.rotation.set( 0, s.yaw, 0 );
+		vrm.scene.rotation.set( 0, s.yaw + yaw0, 0 );
 		vrm.update( dt );
 
 	};
@@ -117,6 +121,8 @@ export async function loadCharacter( url ) {
 	vrm.scene.updateMatrixWorld( true );
 	const eyeHeight = ( bone( 'leftEye' ) ?? B.head ).getWorldPosition( new THREE.Vector3() ).y + ( bone( 'leftEye' ) ? 0 : 0.08 );
 
-	return { vrm, object: vrm.scene, update, setFirstPerson, eyeHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; } };
+	const dispose = () => { vrm.scene.removeFromParent(); VRMUtils.deepDispose( vrm.scene ); };
+
+	return { vrm, object: vrm.scene, update, dispose, setFirstPerson, eyeHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; } };
 
 }

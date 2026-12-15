@@ -112,7 +112,10 @@ async function main() {
 	// the player's character (character.js); without it (failed to load), first person only
 	start.textContent = 'loading the character…';
 	const here = import.meta.url.slice( 0, import.meta.url.lastIndexOf( '/' ) + 1 );
-	const hero = await loadCharacter( here + 'models/player.vrm' ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+	// any VRM (0.x or 1.0) can be the character: URL avatar=<name> loads models/<name>.vrm; dropping a .vrm file on
+	// the page swaps it in live
+	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : 'player';
+	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm' ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
@@ -479,14 +482,43 @@ async function main() {
 	player.y = groundAt( player.x, player.z );
 	if ( q.has( 'y' ) ) { player.fly = true; player.y += num( 'y', 0 ); }
 	const RADIUS = 0.35;
-	const EYE = hero ? hero.eyeHeight : 1.65;
+	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
 	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60;
-	const CAM_DIST = 3.8, CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5, CAM_TILT = 0.2; // (looking a little down on her, over the grass)
+	const CAM_DIST = 3.8, CAM_TILT = 0.2;
+	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
 	const setView = ( third ) => { thirdPerson = third && hero !== null; hero?.setFirstPerson( ! thirdPerson ); };
 	setView( thirdPerson );
 	hero?.setYaw( player.yaw + Math.PI ); // (facing where the camera looks)
+	// swap the character for another VRM (a URL: a file in models/, or a dropped file's object URL); the camera
+	// fits the new one's eyes. Resolves to whether it worked
+	const setCharacter = async ( url ) => {
+
+		const next = await loadCharacter( url ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+		if ( ! next ) return false;
+		const third = hero === null || thirdPerson;
+		hero?.dispose();
+		hero = next;
+		scene.add( hero.object );
+		EYE = hero.eyeHeight; CAM_HEIGHT = hero.eyeHeight + 0.05;
+		setView( third );
+		hero.setYaw( player.yaw + Math.PI );
+		return true;
+
+	};
+	window.addEventListener( 'dragover', ( e ) => e.preventDefault() );
+	window.addEventListener( 'drop', async ( e ) => {
+
+		e.preventDefault();
+		const file = [ ...e.dataTransfer.files ].find( ( f ) => /\.vrm$/i.test( f.name ) );
+		if ( ! file ) return;
+		const url = URL.createObjectURL( file );
+		const ok = await setCharacter( url );
+		URL.revokeObjectURL( url );
+		if ( ! ok ) hud.textContent = `couldn't load ${ file.name } as a VRM (see the console)`;
+
+	} );
 	const grid = new Map(), CELL = 8;
 	for ( const c of world.colliders ) {
 
@@ -686,7 +718,7 @@ async function main() {
 	};
 
 	frame();
-	window.__forest = { renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
+	window.__forest = { setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );
 
