@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0|1 (grass sway; default off on touch screens)  touch=1 (touch controls)  hud=1 (the full readout)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the full readout)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -46,7 +46,7 @@ const cfg = {
 	far: num( 'far', 24000 ),
 	cell: num( 'cell', 4 ),
 	grass: q.get( 'grass' ) ?? ( touch ? 'low' : 'full' ), // full, low (phones) or off: world.js
-	wind: q.has( 'wind' ) ? q.get( 'wind' ) !== '0' : ! touch // grass and flowers swaying (not on phones)
+	wind: q.get( 'wind' ) !== '0' // grass and flowers swaying
 };
 help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I full readout · H hide help' ].join( '\n' );
 
@@ -323,7 +323,7 @@ async function main() {
 	const gradeQuads = [ 0, 1, 2 ].map( ( m ) => new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: gradeNode( m ), blending: THREE.NoBlending } ) ) );
 
 	const godrays = new GodRays( { depthTexture: depthTex, source: gradedRT.texture, width: W, height: H, skyAlpha: true } );
-	godrays.enabled = q.get( 'godrays' ) !== '0';
+	godrays.enabled = q.has( 'godrays' ) ? q.get( 'godrays' ) !== '0' : ! touch; // (off by default on touch screens)
 	godrays.distance.value = 70;
 	godrays.intensity.value = 2.5;
 	godrays.halo.value = 0.55; // (the halo's blur is what whitened the view toward the sun)
