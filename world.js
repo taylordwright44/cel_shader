@@ -6,7 +6,7 @@
 // Loading: the heightfield, ground colours and biome weights are computed in workers (one per core), then the
 // terrain tiles and their meshlets (gen-worker.js, meshlet-adopt.js).
 //
-// returns { scene, sun, time (wind), heightAt( x, z ), colliders, spawn, half, size, update( position ), counts, … }
+// returns { scene, sun, time (wind), heightAt( x, z ), deckAt( x, z ) (a bridge's deck, else −∞), colliders, spawn, half, size, update( position ), counts, … }
 
 import * as THREE from 'three/webgpu';
 import { MeshToonNodeMaterial } from 'three/webgpu';
@@ -627,7 +627,27 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// ---- the pack's props: stone lanterns now and then in the meadows near the forests (sometimes a pair), and
 	// bridges over the narrowest water — a lake's neck (water on both sides of the crossing), up to 90 m, between banks of about one height: a row of the
 	// pack's arch, each ~10–13 m (an arcade, as old stone bridges), set ~2 m into the banks
+	const q = new THREE.Quaternion(), qx = new THREE.Quaternion(), v = new THREE.Vector3(), up = new THREE.Vector3( 0, 1, 0 ), xAxis = new THREE.Vector3( 1, 0, 0 );
 	const lanterns = [], bridges = [];
+	// what can be walked on above the ground: the bridges' decks and their ramps, each a strip — its middle, the
+	// horizontal direction along it, half its length, the height at the middle and the rise per metre along it, the
+	// half-width (and inside the kerbs, and the kerbs' height)
+	const decks = [];
+	const deckAt = ( x, z, margin = 0 ) => {
+
+		let best = - Infinity;
+		for ( const d of decks ) {
+
+			const ox = x - d.x, oz = z - d.z;
+			if ( Math.abs( ox ) > d.reach + margin || Math.abs( oz ) > d.reach + margin ) continue;
+			const s = ox * d.dx + oz * d.dz, w = Math.abs( oz * d.dx - ox * d.dz );
+			if ( Math.abs( s ) > d.hl + margin || w > d.hw + margin ) continue;
+			best = Math.max( best, d.y + d.k * Math.max( - d.hl, Math.min( d.hl, s ) ) + ( w > d.hwIn ? d.rim : 0 ) );
+
+		}
+		return best;
+
+	};
 	if ( pack ) {
 
 		const lr = mulberry32( seed + 501 );
@@ -675,15 +695,47 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			if ( ! best || bridges.some( ( b ) => Math.hypot( b.x - x, b.z - z ) < 400 ) ) continue;
 			const bx = x + Math.cos( best.a ) * best.mid, bz = z + Math.sin( best.a ) * best.mid;
 			const total = best.span + 4, n = Math.max( 1, Math.round( total / ( pack.bridgeSpan * 1.25 ) ) ), len = total / n / pack.bridgeSpan, hs = 1.3;
-			const dx = Math.cos( best.a ), dz = Math.sin( best.a );
+			const dx = Math.cos( best.a ), dz = Math.sin( best.a ), rot = Math.PI / 2 - best.a, bd = pack.bridgeDeck;
+			const yb = best.y - 2.2 * hs, D = yb + bd.y * hs, L = pack.bridgeSpan * len;
+			const strip = { dx, dz, hw: bd.hw * hs, hwIn: bd.hwIn * hs, rim: bd.rim * hs };
 			for ( let k = 0; k < n; k ++ ) {
 
 				const o = ( k + 0.5 ) * total / n - total / 2;
-				bridges.push( { x: bx + dx * o, y: best.y - 2.2 * hs, z: bz + dz * o, len, hs, rot: Math.PI / 2 - best.a } );
+				bridges.push( { x: bx + dx * o, y: yb, z: bz + dz * o, len, hs, rot, pitch: 0 } );
+
+			}
+			decks.push( { ...strip, x: bx, z: bz, hl: total / 2, y: D, k: 0 } );
+			// a ramp down to the ground at each end (the deck stands ~2 m above the banks, for the arches): one more
+			// arch, tilted (≤ 30°) from the deck's end to the ground a span on, its far end in the ground
+			for ( const sg of [ 1, - 1 ] ) {
+
+				const ex = bx + dx * sg * total / 2, ez = bz + dz * sg * total / 2;
+				let th = 0;
+				for ( let it = 0; it < 4; it ++ ) {
+
+					const lh = L * Math.cos( th ), g = heightAt( ex + dx * sg * lh, ez + dz * sg * lh );
+					th = Math.asin( Math.min( 0.5, Math.max( 0, D - g - 0.1 ) / L ) );
+
+				}
+				if ( th < 0.02 ) continue;
+				const lh = L * Math.cos( th ), cx = ex + dx * sg * lh / 2, cz = ez + dz * sg * lh / 2, cy = D - L * Math.sin( th ) / 2;
+				q.setFromAxisAngle( up, rot ).multiply( qx.setFromAxisAngle( xAxis, sg * th ) );
+				v.set( bd.x * hs, bd.y * hs, bd.z * len ).applyQuaternion( q );
+				bridges.push( { x: cx - v.x, y: cy - v.y, z: cz - v.z, len, hs, rot, pitch: sg * th } );
+				decks.push( { ...strip, x: cx, z: cz, hl: lh / 2, y: cy, k: - sg * Math.tan( th ) } );
 
 			}
 
 		}
+
+	}
+
+	// nothing grows or stands on a bridge or its ramps (the trees and bushes were placed first)
+	if ( decks.length ) {
+
+		const prune = ( a, x, z ) => { let j = 0; for ( const t of a ) if ( deckAt( x( t ), z( t ), 1.5 ) === - Infinity ) a[ j ++ ] = t; a.length = j; };
+		for ( const a of [ broad, conifer, bushes, cacti, lanterns ] ) prune( a, ( t ) => t.x, ( t ) => t.z );
+		prune( colliders, ( c ) => c[ 0 ], ( c ) => c[ 1 ] );
 
 	}
 
@@ -755,7 +807,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const needleM = crownMaterial( { low: 1.5, high: 11, needles: true } );
 
 	const cactusM = toon( { col: 0xffffff, rimStrength: 0.3 } );
-	const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sv = new THREE.Vector3(), up = new THREE.Vector3( 0, 1, 0 );
+	const m4 = new THREE.Matrix4(), sv = new THREE.Vector3();
 	const leafColors = [ new THREE.Color( 0x5f9e38 ), new THREE.Color( 0x7fb53e ), new THREE.Color( 0x4c8a3a ), new THREE.Color( 0x93b847 ) ];
 	const needleColors = [ new THREE.Color( 0x3b7d4e ), new THREE.Color( 0x4a8a50 ), new THREE.Color( 0x33704a ) ];
 	const cactusColors = [ new THREE.Color( 0x5d9a3e ), new THREE.Color( 0x4f8a45 ), new THREE.Color( 0x6aa548 ) ];
@@ -803,7 +855,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 		} );
 		instanced( pack.lantern, paintedM( tex.sgLantern, 0.3 ), lanterns, ( t ) => at( t, - 0.05, 1 ) ).name = 'lantern';
-		instanced( pack.bridge, paintedM( tex.sgBridge, 0.3 ), bridges, ( t ) => { q.setFromAxisAngle( up, t.rot ); m4.compose( v.set( t.x, t.y, t.z ), q, sv.set( t.hs, t.hs, t.len ) ); } ).name = 'bridge';
+		instanced( pack.bridge, paintedM( tex.sgBridge, 0.3 ), bridges, ( t ) => { q.setFromAxisAngle( up, t.rot ).multiply( qx.setFromAxisAngle( xAxis, t.pitch ) ); m4.compose( v.set( t.x, t.y, t.z ), q, sv.set( t.hs, t.hs, t.len ) ); } ).name = 'bridge';
 
 	} else broadKinds.forEach( ( kind, k ) => {
 
@@ -1069,7 +1121,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	scene.traverse( ( o ) => { if ( o.isMesh && o.receiveShadow && o.material !== outerMat ) o.material.receivedShadowNode = cardShadow.has( o.material ) ? ( ( sh ) => ( s ) => s.mul( sh ) )( cardShadow.get( o.material ) ) : terrainShadowNode; } );
 
 	return {
-		scene, sun, time, colliders, heightAt, height: heightAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		scene, sun, time, colliders, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, terrainShadowTexture: terrainShadowRT.texture,
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },

@@ -174,6 +174,15 @@ export async function loadPack( here ) {
 	const sz = bridge.boundingBox.getSize( new THREE.Vector3() );
 	if ( sz.x > sz.z ) bridge.rotateY( Math.PI / 2 );
 	bridge.computeBoundingBox();
-	return { trees, bushes, flowers, lantern, bridge, bridgeSpan: bridge.boundingBox.getSize( new THREE.Vector3() ).z };
+	// its walking surface, probed from above: the deck's height at the middle, its rim (a low kerb each side), the
+	// half-width inside the kerbs and outside them, the middle (x, z) — all in the model's units (before instancing)
+	const bb = bridge.boundingBox, mid = bb.getCenter( new THREE.Vector3() ), probe = new THREE.Mesh( bridge, new THREE.MeshBasicMaterial( { side: THREE.DoubleSide } ) );
+	const ray = new THREE.Raycaster(), down = new THREE.Vector3( 0, - 1, 0 );
+	const top = ( x ) => { ray.set( new THREE.Vector3( x, bb.max.y + 1, mid.z ), down ); const h = ray.intersectObject( probe )[ 0 ]; return h ? h.point.y : - Infinity; };
+	const hw = ( bb.max.x - bb.min.x ) / 2, deckY = top( mid.x );
+	let hwIn = hw;
+	for ( let t = 0; t <= hw; t += hw / 64 ) if ( top( mid.x + t ) > deckY + 0.03 ) { hwIn = t; break; }
+	const bridgeDeck = { y: deckY, rim: Math.max( 0, top( mid.x + ( hwIn + hw ) / 2 ) - deckY ), hw, hwIn, x: mid.x, z: mid.z };
+	return { trees, bushes, flowers, lantern, bridge, bridgeSpan: bb.max.z - bb.min.z, bridgeDeck };
 
 }

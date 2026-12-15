@@ -462,7 +462,14 @@ async function main() {
 	const player = { x: world.spawn.x, z: world.spawn.z, y: 0, vy: 0, yaw: world.spawn.yaw, pitch: 0.05, fly: false, keys: new Set(), onGround: true };
 	if ( q.has( 'pos' ) ) { const [ x, z ] = q.get( 'pos' ).split( ',' ).map( Number ); player.x = x; player.z = z; }
 	player.yaw = num( 'yaw', player.yaw ); player.pitch = num( 'pitch', player.pitch );
-	const groundAt = ( x, z ) => Math.max( world.heightAt( x, z ), SEA - 1.3 ); // (deeper water: wading at the surface)
+	// the ground under the player: the terrain (in deeper water: wading at the surface), or a bridge's deck when the
+	// player is on it or above it (a step's height below it counts: up a ramp) — not when wading under its arches
+	const groundAt = ( x, z, y = Infinity ) => {
+
+		const g = Math.max( world.heightAt( x, z ), SEA - 1.3 ), d = world.deckAt( x, z );
+		return d > g && y > d - 0.7 ? d : g;
+
+	};
 	player.y = groundAt( player.x, player.z );
 	if ( q.has( 'y' ) ) { player.fly = true; player.y += num( 'y', 0 ); }
 	const EYE = 1.65, RADIUS = 0.35;
@@ -501,7 +508,7 @@ async function main() {
 		player.z += ( - fx * s + fz * c ) / len * speed * dt;
 		if ( ! player.fly ) collide();
 		else { const lim = world.half - 4; player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim ); }
-		const ground = groundAt( player.x, player.z );
+		const ground = groundAt( player.x, player.z, player.y );
 		if ( player.fly ) {
 
 			if ( k.has( 'Space' ) ) player.y += speed * dt;
