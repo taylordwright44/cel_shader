@@ -668,7 +668,16 @@ async function main() {
 	document.body.appendChild( benchPanel );
 	for ( const t of [ 'click', 'pointerdown' ] ) benchPanel.addEventListener( t, ( e ) => e.stopPropagation() );
 	const benchText = benchPanel.querySelector( 'pre' );
-	benchPanel.querySelector( '.copy' ).addEventListener( 'click', () => navigator.clipboard?.writeText( benchText.textContent ).then( () => { benchPanel.querySelector( '.copy' ).textContent = 'copied'; } ).catch( () => {} ) );
+	const selectReport = () => { const r = document.createRange(); r.selectNodeContents( benchText ); const sel = getSelection(); sel.removeAllRanges(); sel.addRange( r ); };
+	benchPanel.querySelector( '.copy' ).addEventListener( 'click', () => {
+
+		const b = benchPanel.querySelector( '.copy' );
+		// (the clipboard needs https and a tap; where it's refused, the report is selected for the phone's own copy)
+		const done = () => { b.textContent = 'copied'; };
+		const fallback = () => { selectReport(); b.textContent = 'selected: copy it'; try { if ( document.execCommand( 'copy' ) ) done(); } catch ( e ) { /* the selection stays */ } };
+		if ( navigator.clipboard?.writeText ) navigator.clipboard.writeText( benchText.textContent ).then( done, fallback ); else fallback();
+
+	} );
 	benchPanel.querySelector( '.close' ).addEventListener( 'click', () => { benchPanel.hidden = true; } );
 	let benching = false;
 	const benchmark = async () => {
