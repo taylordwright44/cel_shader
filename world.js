@@ -909,7 +909,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const moss = smoothstep( 0.35, 0.75, normalWorld.y );
 	const rockDetail = tex ? detailMul( triplanar( tex.rock, positionWorld, normalWorld, 1 / 1.8 ), 0.8 ) : float( 1 );
 	const rockM = toon( { colorNode: snowNode( mix( color( 0x9a978c ), color( 0x7aa344 ), moss.mul( 0.8 ).mul( float( 1 ).sub( smoothstep( SNOW - 120, SNOW - 30, positionWorld.y ) ) ) ).mul( rockDetail ) ), rimStrength: 0.25 } ); // (no moss up high; snow above the snow line)
-	instanced( rockG, rockM, rockSpots, ( t ) => { q.setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ); m4.compose( v.set( t.x, t.y - 0.25 * t.s, t.z ), q, sv.set( t.s * 1.3, t.s * 0.8, t.s ) ); } );
+	const rockMesh = instanced( rockG, rockM, rockSpots, ( t ) => { q.setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ); m4.compose( v.set( t.x, t.y - 0.25 * t.s, t.z ), q, sv.set( t.s * 1.3, t.s * 0.8, t.s ) ); } );
 
 	// ---- grass: the stylized-grass look (github.com/James-Smyth/three-grass-demo, MIT, WebGL) for WebGPU and the
 	// meshlet pipeline. As there: thin five-vertex blades (wide base, narrow middle, a tip bent off to one side), ~95 per
@@ -1154,7 +1154,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	scene.traverse( ( o ) => { if ( o.isMesh && o.receiveShadow && o.material !== outerMat ) o.material.receivedShadowNode = cardShadow.has( o.material ) ? ( ( sh ) => ( s ) => s.mul( sh ) )( cardShadow.get( o.material ) ) : terrainShadowNode; } );
 
 	return {
-		scene, sun, time, treeMeshes, forest, colliders, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		scene, sun, time, treeMeshes, forest, colliders,
+		// (for the menu's benchmark)
+		parts: { rocks: [ rockMesh ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, terrainShadowTexture: terrainShadowRT.texture,
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },

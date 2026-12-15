@@ -26,6 +26,7 @@ import { loadCharacter } from './character.js';
 import { BASE } from './paths.js';
 import { isTouch, setupTouch } from './touch.js';
 import { createMenu } from './menu.js';
+import { runBenchmark } from './bench.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -656,8 +657,56 @@ async function main() {
 		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: touch ? '0.75' : '1' },
 		{ label: 'shadow detail', options: [ '4096', '2048', '1024' ], values: [ '4096', '2048', '1024' ], param: 'shadow', def: String( shadowSize ) },
 		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
+		{ heading: 'benchmark' },
+		{ label: 'what costs what here', action: () => benchmark(), text: 'run (1–2 min, hold still)' },
 		{ label: 'reset all', action: () => { location.replace( location.pathname ); }, text: 'defaults ↻' }
 	] );
+	// the benchmark (bench.js): each part off in turn, from where the player stands; the report in a panel to copy
+	const benchPanel = document.createElement( 'div' );
+	benchPanel.id = 'bench'; benchPanel.hidden = true;
+	benchPanel.innerHTML = '<pre></pre><div class="buttons"><button class="copy">copy</button><button class="close">close</button></div>';
+	document.body.appendChild( benchPanel );
+	for ( const t of [ 'click', 'pointerdown' ] ) benchPanel.addEventListener( t, ( e ) => e.stopPropagation() );
+	const benchText = benchPanel.querySelector( 'pre' );
+	benchPanel.querySelector( '.copy' ).addEventListener( 'click', () => navigator.clipboard?.writeText( benchText.textContent ).then( () => { benchPanel.querySelector( '.copy' ).textContent = 'copied'; } ).catch( () => {} ) );
+	benchPanel.querySelector( '.close' ).addEventListener( 'click', () => { benchPanel.hidden = true; } );
+	let benching = false;
+	const benchmark = async () => {
+
+		if ( benching ) return;
+		benching = true;
+		menu.toggle( false );
+		benchPanel.hidden = false; benchPanel.querySelector( '.buttons' ).hidden = true; benchPanel.querySelector( '.copy' ).textContent = 'copy';
+		const speed0 = speed; speed = 0;
+		const hide = ( list ) => () => { const was = list.map( ( m ) => m.visible ); for ( const m of list ) m.visible = false; return () => list.forEach( ( m, i ) => { m.visible = was[ i ]; } ); };
+		const set = ( get, put, value ) => () => { const was = get(); put( value ); return () => put( was ); };
+		const leaves = world.forest.meshes.filter( ( m ) => [ 'broadleaf', 'bush', 'conifer' ].includes( m.name ) );
+		const steps = [
+			[ 'sun shadows', set( () => sun.castShadow, ( v ) => { sun.castShadow = v; }, false ) ],
+			[ 'sun shafts', set( () => godrays.enabled, ( v ) => { godrays.enabled = v; }, false ) ],
+			[ 'ambient occlusion', set( () => aoMode, ( v ) => { aoMode = v; }, 0 ) ],
+			[ 'outlines', set( () => uOutlines.value, ( v ) => { uOutlines.value = v; }, 0 ) ],
+			[ 'clouds', set( () => cloudsOn.value, ( v ) => { cloudsOn.value = v; }, 0 ) ],
+			[ 'all trees and bushes', hide( world.treeMeshes ) ],
+			[ 'leaves (near trees, bushes)', hide( leaves ) ],
+			[ 'shadows on the leaves', () => { for ( const m of leaves ) m.receiveShadow = false; return () => { for ( const m of leaves ) m.receiveShadow = true; }; } ],
+			[ 'far tree cards', hide( world.forest.cards ) ],
+			[ 'grass', hide( world.parts.grass ) ],
+			[ 'flowers', hide( world.parts.flowers ) ],
+			[ 'rocks', hide( world.parts.rocks ) ],
+			...( hero ? [ [ 'character', hide( [ hero.vrm.scene ] ) ] ] : [] )
+		];
+		const report = await runBenchmark( {
+			steps,
+			sample: () => ( { gpu: gpuTimed ? gpuRender + gpuCompute : null, render: gpuRender, compute: gpuCompute, cpu: cpuMs } ),
+			onProgress: ( t ) => { benchText.textContent = t; }
+		} );
+		speed = speed0;
+		benchText.textContent = `${ W }×${ H }, at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }\n${ report }`;
+		benchPanel.querySelector( '.buttons' ).hidden = false;
+		benching = false;
+
+	};
 	const toggleMenu = () => {
 
 		menu.toggle();
