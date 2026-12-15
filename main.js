@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0|1 (sun shafts; default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale)  gputime=0 (no GPU timing)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -112,7 +112,8 @@ async function main() {
 
 	}
 	const { device } = await createDevice();
-	const renderer = new THREE.WebGPURenderer( { device, antialias: false } );
+	// (trackTimestamp: the GPU's own time per frame for the readout, where the device has timestamp queries)
+	const renderer = new THREE.WebGPURenderer( { device, antialias: false, trackTimestamp: q.get( 'gputime' ) !== '0' } );
 	renderer.setPixelRatio( 1 );
 	renderer.setSize( cfg.width, cfg.height, false );
 	renderer.toneMapping = THREE.NoToneMapping;
@@ -766,6 +767,19 @@ async function main() {
 	const clockEl = document.getElementById( 'clock' ), clockTime = clockEl.querySelector( '.time' ), clockSpeed = clockEl.querySelector( '.speed' ), clockOrb = clockEl.querySelector( '.orb' ), clockShown = { hm: - 1, speed: - 1 };
 	clockEl.hidden = false;
 	let last = performance.now(), fpsT = last, fpsN = 0, fps = 0, n = 0, cpuMs = 0;
+	// GPU time a frame (render passes + compute: the meshlet culling), from timestamp queries resolved every frame
+	// (the pool holds a few frames); null where the device has none
+	const gpuTimed = renderer.backend.trackTimestamp === true;
+	let gpuRender = 0, gpuCompute = 0, gpuMs = 0;
+	const readGpu = () => {
+
+		if ( ! gpuTimed ) return;
+		renderer.resolveTimestampsAsync( 'render' ).then( ( v ) => { if ( v ) gpuRender = v; } );
+		renderer.resolveTimestampsAsync( 'compute' ).then( ( v ) => { if ( v ) gpuCompute = v; } );
+		gpuMs = gpuMs * 0.9 + ( gpuRender + gpuCompute ) * 0.1;
+
+	};
+	const gpuText = () => ( gpuTimed ? `   GPU ${ gpuMs.toFixed( 1 ) } ms` : '   GPU –' );
 	const loop = () => {
 
 		if ( window.__pauseLoop ) { requestAnimationFrame( loop ); return; } // (tests drive frame() themselves)
@@ -804,6 +818,7 @@ async function main() {
 		const c0 = performance.now();
 		frame();
 		cpuMs = cpuMs * 0.9 + ( performance.now() - c0 ) * 0.1;
+		readGpu();
 		n ++; fpsN ++;
 		if ( now - fpsT > 500 ) { fps = fpsN * 1000 / ( now - fpsT ); fpsT = now; fpsN = 0; }
 		if ( n % 15 === 0 ) {
@@ -811,9 +826,9 @@ async function main() {
 			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
 			const hh = Math.floor( hour ), mm = Math.floor( ( hour - hh ) * 60 );
 			const ct = world.counts;
-			hud.textContent = `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms  ${ menu.open ? '✕' : '☰' }`;
+			hud.textContent = `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }  ${ menu.open ? '✕' : '☰' }`;
 			if ( menu.open ) menu.setStats( [
-				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
+				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() } (render ${ gpuRender.toFixed( 1 ) }, compute ${ gpuCompute.toFixed( 1 ) })   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
 				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) } (${ SPEEDS[ speed ].name })   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
 				`view distance ${ ( camera.far / 1000 ).toFixed( camera.far < 1000 ? 2 : 1 ) } km   LOD threshold ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ ( player.y ).toFixed( 0 ) } m`,
 				`world ${ world.size / 1000 } km (terrain to ${ world.outer / 1000 } km): ${ ct.tiles } terrain tiles, ${ ( ct.terrainTris / 1e6 ).toFixed( 1 ) } M triangles at full detail   trees ${ ct.broadleaf + ct.conifer }   cacti ${ ct.cacti }   rocks ${ ct.rocks }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
