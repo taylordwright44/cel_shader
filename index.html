@@ -28,7 +28,7 @@ body.touch canvas { object-fit: cover; }
 	background: #1b2a33; color: #fffdf4; font: 600 20px system-ui, sans-serif; text-align: center; padding: 24px; }
 	body.touch #rotate .phone { width: 46px; height: 78px; border: 4px solid #fffdf4; border-radius: 9px; animation: turn 2s ease-in-out infinite; } }
 @keyframes turn { 0%, 25% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
-body.touch #start { font-size: 22px; padding: 0 24px; text-align: center; }
+body.touch #start { z-index: 5; font-size: 22px; padding: 0 24px; text-align: center; }
 #touch { position: fixed; inset: 0; pointer-events: none; }
 #touch .zone { position: absolute; top: 0; bottom: 0; pointer-events: auto; touch-action: none; }
 #touch .zone.left { left: 0; width: 45%; }

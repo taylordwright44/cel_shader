@@ -42,7 +42,8 @@ npm run build      # a static site in dist/ (what GitHub Pages serves)
 
 **Phones and tablets** (`touch.js`; force it with `?touch=1`): landscape only. Left thumb: a joystick appears where
 you touch (push to the rim to run). Right side: drag to look. Buttons: jump (up while flying), fly, view. Tap the
-clock for the time speed and the readout for the details. Needs WebGPU: Chrome on Android, Safari on iOS 26+.
+clock for the time speed and the readout for the details. Needs WebGPU: Chrome on Android, Safari on iOS 26+. Phones get lighter grass
+(`?grass=low`: about half the triangles drawn; `full` or `off` to compare).
 
 URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,-3150&yaw=2.4`.
 

@@ -370,7 +370,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -922,7 +922,13 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// — and every blade of a set grows from nothing as its ring comes in (no blade ever appears or vanishes whole).
 	// The meshlet pipeline's own levels of detail are off for the grass (one level): meshoptimizer simplifies a patch
 	// of thin blades by deleting blades, from 4 m out at a 1 px error — grass popping in in front of the player.
-	const SETS = [ { from: 0, to: 95, ring: 3, fade: [ 52, 68 ] }, { from: 95, to: 190, ring: 2, fade: [ 30, 44 ] }, { from: 190, to: BLADES, ring: 1, fade: [ 12, 21 ] } ];
+	// grassLevel: 'full' as above (~1.3 M blades in reach); 'low' (phones: ~0.47 M, 37 %) the two sparser sets one ring
+	// nearer each — the grass ends at ~44 m, not ~68, and the densest set near the player is left out; 'off' none
+	const SETS = {
+		full: [ { from: 0, to: 95, ring: 3, fade: [ 52, 68 ] }, { from: 95, to: 190, ring: 2, fade: [ 30, 44 ] }, { from: 190, to: BLADES, ring: 1, fade: [ 12, 21 ] } ],
+		low: [ { from: 0, to: 95, ring: 2, fade: [ 30, 44 ] }, { from: 95, to: 190, ring: 1, fade: [ 12, 21 ] } ],
+		off: []
+	}[ grassLevel ] ?? [];
 	if ( pipeline?.isMeshletDrawingPipeline ) await meshletsReady;
 	const fy = positionGeometry.y.clamp( 0, 1 ); // height up the blade (blades are 0.55–1 m)
 	const bend = fy.mul( fy );
@@ -963,7 +969,6 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		return Object.assign( set, { mesh } );
 
 	} );
-	const grass = grassSets[ 0 ].mesh;
 	const patchCache = new Map(); // slot → the patch matrices of its chunk
 	// flowers: the pack's 5 painted kinds (cut-out cards, normals up: lit like the ground), else small balls
 	let flowerM = toon( { col: 0xffffff, rimStrength: 0.2 } );
