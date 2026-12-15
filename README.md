@@ -35,7 +35,6 @@ npm run build      # a static site in dist/ (what GitHub Pages serves)
 - WASD move, Shift run, Space jump, mouse look.
 - V third / first person.
 - F fly (Space / C up and down).
-- B music on / off (it starts with your first click into the game).
 - `[` `]` time of day, T time speed: stopped / normal (a 24-minute day) / fast (4 minutes). The clock is at the bottom right.
 - R sun shafts, O outlines, G fog, K ambient occlusion, U clouds, L lens flare.
 - `-` `=` view distance, P print pose, H help.
@@ -54,22 +53,22 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,
 | `pack.js` | loads and prepares the GLB models |
 | `meshlet-adopt.js` | hands prebuilt clusters to the meshlet pipeline |
 | `lib/` | device setup, sun shafts, noise, rock geometry |
-| `audio/` | the music |
 | `models/`, `textures/` | assets; each folder's README gives sources and build commands |
 
 ## Assets and licences
 
 - **Textures:** CC0 photos from [ambientCG](https://ambientcg.com), stylized by `textures/stylize.py`. Some are
   procedural.
-- **Music** (`audio/kingfishers-meadow.mp3`): "Kingfisher's Meadow" by turning_pages, a royalty-free download
-  (re-encoded to 128 kbps MP3).
 - **Player character** (`models/player.vrm`): pixiv's "VRM1_Constraint_Twist_Sample", (c) 2022 pixiv Inc., from the
   [VRM samples](https://github.com/vrm-c/vrm-specification/tree/master/samples), under the
   [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) (its terms: avatar use by anyone, commercial use,
-  modification and redistribution allowed).
+  modification and redistribution allowed). Its textures are converted to KTX2 (`models/vrm-ktx2.py`:
+  10.3 → 5.6 MB, and far less GPU memory); VRM editors won't open this copy, the game does.
 
-**Changing the character:** any VRM (0.x or 1.0, e.g. from VRoid Studio or VRoid Hub) works. Drop a `.vrm` file
-on the page to swap it in live, or put it in `models/` and open `?avatar=<file name without .vrm>`; replacing
-`models/player.vrm` changes the default. Check each model's terms before committing it to a public repo.
 - **Models** in `models/` (trees, bushes, flowers, lantern, bridge) come from the "SG Environment Asset Pack". Its
   zip came with no licence; check the pack's terms before redistributing them.
+
+**Changing the character:** any VRM (0.x or 1.0, e.g. from VRoid Studio or VRoid Hub) works. To ship your own, shrink its textures the same way:
+`python3 models/vrm-ktx2.py yours.vrm models/player.vrm` (needs `toktx`). Drop a `.vrm` file
+on the page to swap it in live, or put it in `models/` and open `?avatar=<file name without .vrm>`; replacing
+`models/player.vrm` changes the default. Check each model's terms before committing it to a public repo.

@@ -12,6 +12,8 @@
 
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { DECODERS } from './paths.js';
 import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
 
@@ -32,9 +34,14 @@ export const PHYSICS = {
 const damp = ( a, b, rate, dt ) => a + ( b - a ) * ( 1 - Math.exp( - rate * dt ) );
 const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a ), Math.cos( b - a ) ); return a + d * ( 1 - Math.exp( - rate * dt ) ); };
 
-export async function loadCharacter( url ) {
+// KTX2 textures (KHR_texture_basisu: the shipped character's, models/README.md) are transcoded to the GPU's
+// compressed format; one transcoder for every character loaded
+let ktx2 = null;
+
+export async function loadCharacter( url, renderer ) {
 
 	const loader = new GLTFLoader();
+	if ( renderer ) loader.setKTX2Loader( ktx2 ??= new KTX2Loader().setTranscoderPath( DECODERS + 'basis/' ).detectSupport( renderer ) );
 	loader.register( ( parser ) => new VRMLoaderPlugin( parser, { mtoonMaterialPlugin: new MToonMaterialLoaderPlugin( parser, { materialType: MToonNodeMaterial } ) } ) );
 	const gltf = await loader.loadAsync( url );
 	const vrm = gltf.userData.vrm;

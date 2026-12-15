@@ -13,7 +13,7 @@
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
-//      , . LOD threshold, B music, P print pose, H help
+//      , . LOD threshold, P print pose, H help
 // V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
 
 import * as THREE from 'three/webgpu';
@@ -39,7 +39,7 @@ const cfg = {
 	far: num( 'far', 24000 ),
 	cell: num( 'cell', 4 )
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'B music · P print pose · H hide help' ].join( '\n' );
+help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -117,7 +117,7 @@ async function main() {
 	// any VRM (0.x or 1.0) can be the character: URL avatar=<name> loads models/<name>.vrm; dropping a .vrm file on
 	// the page swaps it in live
 	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : 'player';
-	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm' ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm', renderer ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
@@ -499,7 +499,7 @@ async function main() {
 	// fits the new one's eyes. Resolves to whether it worked
 	const setCharacter = async ( url ) => {
 
-		const next = await loadCharacter( url ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+		const next = await loadCharacter( url, renderer ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 		if ( ! next ) return false;
 		const third = hero === null || thirdPerson;
 		hero?.dispose();
@@ -581,16 +581,8 @@ async function main() {
 	const canvas = renderer.domElement;
 	start.textContent = 'click to walk';
 	if ( q.get( 'overlay' ) === '0' ) { start.classList.add( 'hidden' ); help.style.display = 'none'; }
-	// music (audio/, README.md): looped, fading in and out; browsers allow sound only after the player interacts, so
-	// it starts at the first click into the game. B toggles it; it pauses while the tab is hidden. URL music=0: off
-	const music = new Audio( here + 'audio/kingfishers-meadow.mp3' );
-	music.loop = true; music.volume = 0; music.preload = 'auto';
-	const MUSIC_VOLUME = 0.45;
-	let musicOn = q.get( 'music' ) !== '0', musicStarted = false;
-	const playMusic = () => { if ( musicOn && music.paused && ! document.hidden ) music.play().then( () => { musicStarted = true; } ).catch( () => {} ); };
-	document.addEventListener( 'visibilitychange', () => { if ( document.hidden ) music.pause(); else if ( musicStarted ) playMusic(); } );
-	start.addEventListener( 'click', () => { canvas.requestPointerLock(); playMusic(); } );
-	canvas.addEventListener( 'click', () => { canvas.requestPointerLock(); playMusic(); } );
+	start.addEventListener( 'click', () => canvas.requestPointerLock() );
+	canvas.addEventListener( 'click', () => canvas.requestPointerLock() );
 	document.addEventListener( 'pointerlockchange', () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas ) );
 	document.addEventListener( 'mousemove', ( e ) => {
 
@@ -606,7 +598,6 @@ async function main() {
 
 			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
 			case 'KeyT': speed = ( speed + 1 ) % SPEEDS.length; break;
-			case 'KeyB': musicOn = ! musicOn; playMusic(); break;
 			case 'KeyM': day ++; break;
 			case 'KeyN': day --; break;
 			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
@@ -708,11 +699,6 @@ async function main() {
 		updateWeather();
 
 		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
-
-		// the music's fade (in over ~2 s, out over ~1 s; paused once silent)
-		const mv = musicOn ? MUSIC_VOLUME : 0;
-		music.volume = THREE.MathUtils.clamp( music.volume + Math.sign( mv - music.volume ) * dt * ( musicOn ? 0.25 : 0.5 ), Math.min( music.volume, mv ), Math.max( music.volume, mv ) );
-		if ( ! musicOn && music.volume === 0 && ! music.paused ) music.pause();
 
 		// the clock (bottom right): the time, the sun or the moon, the speed
 		const hm = Math.floor( hour ) * 60 + Math.floor( ( hour % 1 ) * 60 );
