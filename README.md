@@ -29,6 +29,7 @@ npm run dev        # then open http://localhost:5173/
 - WASD move, Shift run, Space jump, mouse look.
 - V third / first person.
 - F fly (Space / C up and down).
+- B music on / off (it starts with your first click into the game).
 - `[` `]` time of day, T time speed: stopped / normal (a 24-minute day) / fast (4 minutes). The clock is at the bottom right.
 - R sun shafts, O outlines, G fog, K ambient occlusion, U clouds, L lens flare.
 - `-` `=` view distance, P print pose, H help.
@@ -47,12 +48,15 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,
 | `pack.js` | loads and prepares the GLB models |
 | `meshlet-adopt.js` | hands prebuilt clusters to the meshlet pipeline |
 | `lib/` | device setup, sun shafts, noise, rock geometry |
+| `audio/` | the music |
 | `models/`, `textures/` | assets; each folder's README gives sources and build commands |
 
 ## Assets and licences
 
 - **Textures:** CC0 photos from [ambientCG](https://ambientcg.com), stylized by `textures/stylize.py`. Some are
   procedural.
+- **Music** (`audio/kingfishers-meadow.mp3`): "Kingfisher's Meadow" by turning_pages, a royalty-free download
+  (re-encoded to 128 kbps MP3).
 - **Player character** (`models/player.vrm`): pixiv's "VRM1_Constraint_Twist_Sample", (c) 2022 pixiv Inc., from the
   [VRM samples](https://github.com/vrm-c/vrm-specification/tree/master/samples), under the
   [VRM Public License 1.0](https://vrm.dev/licenses/1.0/) (its terms: avatar use by anyone, commercial use,
