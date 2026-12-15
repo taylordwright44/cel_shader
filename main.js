@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -120,7 +120,7 @@ async function main() {
 	renderer.setSize( cfg.width, cfg.height, false );
 	renderer.toneMapping = THREE.NoToneMapping;
 	renderer.shadowMap.enabled = true;
-	renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+	renderer.shadowMap.type = THREE.PCFShadowMap; // (PCFSoft: removed from WebGPU, PCF used anyway)
 	const pipeline = cfg.pipeline === 'meshlet' ? new MeshletDrawingPipeline( { lodThreshold: num( 'lod', 1 ), minScreenRadius: 1.2 } ) : new THREE.StandardDrawingPipeline();
 	renderer.drawingPipeline = pipeline;
 	document.body.prepend( renderer.domElement );
@@ -129,12 +129,25 @@ async function main() {
 	start.textContent = 'generating the world…';
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, viewHeight: cfg.height, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
+	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose
 	const shadowSize = THREE.MathUtils.clamp( num( 'shadow', touch ? 2048 : 4096 ), 512, 8192 );
 	sun.shadow.mapSize.set( shadowSize, shadowSize );
+	// touch screens: the shadow map over 90 m, not 140 (fewer trees drawn into it, sharper), and one look-up of it
+	// per pixel (the hardware's 2 × 2 filter), not five — every leaf layer, blade and ground pixel looks it up;
+	// the shadows fade out towards the map's edge. shadowRange= (m, half-width), shadowTaps=1|5
+	const shadowRange = THREE.MathUtils.clamp( num( 'shadowRange', touch ? 45 : 70 ), 20, 150 );
+	Object.assign( sun.shadow.camera, { left: - shadowRange, right: shadowRange, top: shadowRange, bottom: - shadowRange } );
+	sun.shadow.camera.updateProjectionMatrix();
+	if ( num( 'shadowTaps', touch ? 1 : 5 ) === 1 ) sun.shadow.filterNode = Fn( ( { depthTexture, shadowCoord } ) => {
+
+		const lit = texture( depthTexture, shadowCoord.xy ).compare( shadowCoord.z );
+		const edge = min( min( shadowCoord.x, float( 1 ).sub( shadowCoord.x ) ), min( shadowCoord.y, float( 1 ).sub( shadowCoord.y ) ) );
+		return mix( float( 1 ), lit, smoothstep( 0, 0.1, edge ) );
+
+	} );
 	// the shadow map redrawn every frame, or (touch screens) every 2nd: the biggest fixed cost of a frame on a phone
 	// (the light moves only on the frames it's redrawn, so the shadows never slide over a stale map); shadowEvery=
 	let shadowEvery = THREE.MathUtils.clamp( Math.round( num( 'shadowEvery', touch ? 2 : 1 ) ), 1, 4 );

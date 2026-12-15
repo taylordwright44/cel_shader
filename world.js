@@ -374,7 +374,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, impostors = true, viewHeight = 1080, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -855,8 +855,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		pack.bushes.forEach( ( kind, k ) => forestKinds.push( {
 			name: 'bush', list: bushes.filter( ( t ) => t.kind === k ), dy: - 0.1, impostor: false,
 			parts: [
-				...( kind.wood ? [ { geo: kind.wood, mat: woodM.bark } ] : [] ),
-				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02 } ), colors: leafColors, leaf: true, cutout: true }
+				...( kind.wood ? [ { geo: kind.wood, mat: woodM.bark, cast: bushShadows } ] : [] ),
+				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02 } ), colors: leafColors, leaf: true, cutout: true, cast: bushShadows }
 			]
 		} ) );
 		instanced( pack.lantern, paintedM( tex.sgLantern, 0.3 ), lanterns, ( t ) => at( t, - 0.05, 1 ) ).name = 'lantern';
@@ -1038,7 +1038,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		for ( let gz = 0; gz < GCH; gz += PATCH ) for ( let gx = 0; gx < GCH; gx += PATCH ) {
 
 			const x = cx * GCH + gx + PATCH / 2, z = cz * GCH + gz + PATCH / 2;
-			const g = bioAt( x, z, 2 ) * ( 1 - bioAt( x, z, 1 ) * 0.45 );
+			// (sparser under the trees: canopyGrass 0.45; phones 0.65 — little grass on the forest floor, where it's
+			// mostly hidden behind trunks and leaves but still shaded)
+			const g = bioAt( x, z, 2 ) * ( 1 - bioAt( x, z, 1 ) * canopyGrass );
 			const y = heightAt( x, z );
 			if ( g < 0.25 + r() * 0.2 || y < SEA + 0.3 || ! kept( x, z, 1 ) || Math.abs( x ) > HALF - 2 || Math.abs( z ) > HALF - 2 ) continue;
 			// shear onto the slope: blades stay upright, roots follow the ground; shorter where the grass is sparse
