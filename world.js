@@ -370,7 +370,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -933,6 +933,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const fy = positionGeometry.y.clamp( 0, 1 ); // height up the blade (blades are 0.55–1 m)
 	const bend = fy.mul( fy );
 	// wind from the middle up (the demo's tip / centre split as a curve), gusts travelling across the field
+	// (grassWind false: none — still grass and flowers, a lighter vertex shader: phones)
 	const swayAt = ( p ) => {
 
 		const phase = time.mul( 1.6 ).sub( p.x.mul( 0.3 ) ).sub( p.y.mul( 0.12 ) );
@@ -943,7 +944,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const SWAY = vec2( 0.93, 0.37 );
 	// colour from the field under the blade's ROOT: the pixel's place less the wind's push (else the colour slides
 	// along the blade as it sways — the field's 2 m mottle washing over the grass)
-	const root = positionWorld.xz.sub( SWAY.mul( swayAt( positionWorld.xz ) ).mul( bend ) );
+	const root = grassWind ? positionWorld.xz.sub( SWAY.mul( swayAt( positionWorld.xz ) ).mul( bend ) ) : positionWorld.xz;
 	const field = fieldColor( texture( fineC, uvFine( root ) ).rgb, root );
 	const grassColor = mix( field.mul( 0.62 ), field.mul( 1.18 ), pow( fy, 1.3 ) );
 	// (the eye as a plain uniform: the pipeline also evaluates positionNode in its culling pass, which has no camera)
@@ -962,8 +963,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 		const m = toon( { colorNode: grassColor, rimStrength: 0.15 } );
 		const grow = smoothstep( set.fade[ 1 ], set.fade[ 0 ], distance( wp.xz, uEye.xz ) );
-		const d = SWAY.mul( swayAt( wp.xz ) ).mul( bend );
-		m.positionNode = wp.add( vec3( d.x, 0, d.y ) ).sub( vec3( 0, positionGeometry.y.mul( float( 1 ).sub( grow ) ), 0 ) );
+		const d = grassWind ? SWAY.mul( swayAt( wp.xz ) ).mul( bend ) : null;
+		m.positionNode = ( d ? wp.add( vec3( d.x, 0, d.y ) ) : wp ).sub( vec3( 0, positionGeometry.y.mul( float( 1 ).sub( grow ) ), 0 ) );
 		const mesh = instanced( geo, m, [], null, null, { cast: false, capacity: GN * GN * PPC } );
 		mesh.frustumCulled = false;
 		return Object.assign( set, { mesh } );
@@ -979,8 +980,12 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		flowerM = toon( { colorNode: vec4( t.rgb.mul( 1.1 ), t.a.mul( lod.mul( 0.3 ).add( 1 ) ) ), rimStrength: 0.15 } );
 		flowerM.alphaTest = 0.5;
 		flowerM.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
-		const d = SWAY.mul( swayAt( positionLocal.xz ) ).mul( positionGeometry.y.mul( 0.9 ) );
-		flowerM.positionNode = positionLocal.add( vec3( d.x, 0, d.y ) );
+		if ( grassWind ) {
+
+			const d = SWAY.mul( swayAt( positionLocal.xz ) ).mul( positionGeometry.y.mul( 0.9 ) );
+			flowerM.positionNode = positionLocal.add( vec3( d.x, 0, d.y ) );
+
+		}
 
 	}
 

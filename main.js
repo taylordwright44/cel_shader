@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  touch=1 (touch controls)  hud=1 (the full readout)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0|1 (grass sway; default off on touch screens)  touch=1 (touch controls)  hud=1 (the full readout)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -45,7 +45,8 @@ const cfg = {
 	seed: num( 'seed', 7 ),
 	far: num( 'far', 24000 ),
 	cell: num( 'cell', 4 ),
-	grass: q.get( 'grass' ) ?? ( touch ? 'low' : 'full' ) // full, low (phones) or off: world.js
+	grass: q.get( 'grass' ) ?? ( touch ? 'low' : 'full' ), // full, low (phones) or off: world.js
+	wind: q.has( 'wind' ) ? q.get( 'wind' ) !== '0' : ! touch // grass and flowers swaying (not on phones)
 };
 help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'P print pose · I full readout · H hide help' ].join( '\n' );
 
@@ -123,7 +124,7 @@ async function main() {
 	start.textContent = 'generating the world…';
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
+	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the player's character (character.js); without it (failed to load), first person only
@@ -599,9 +600,16 @@ async function main() {
 	const canvas = renderer.domElement;
 	start.textContent = touch ? 'tap to play' : 'click to walk';
 	if ( q.get( 'overlay' ) === '0' ) { start.classList.add( 'hidden' ); help.style.display = 'none'; }
-	start.addEventListener( 'click', () => canvas.requestPointerLock() );
-	canvas.addEventListener( 'click', () => canvas.requestPointerLock() );
-	document.addEventListener( 'pointerlockchange', () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas ) );
+	// mouse: a click captures the pointer (pointer lock), Esc frees it and the overlay returns. Never on a touch
+	// screen: a phone grants the lock to the tap, and then every touch goes to the canvas, none to the joystick;
+	// going full screen ends the lock, which brought the overlay back
+	if ( ! touch ) {
+
+		start.addEventListener( 'click', () => canvas.requestPointerLock() );
+		canvas.addEventListener( 'click', () => canvas.requestPointerLock() );
+		document.addEventListener( 'pointerlockchange', () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas ) );
+
+	}
 	// the clock: a click or tap does what T does (time stopped / normal / fast)
 	const cycleTime = () => { speed = ( speed + 1 ) % SPEEDS.length; };
 	document.getElementById( 'clock' ).addEventListener( 'click', ( e ) => { e.stopPropagation(); cycleTime(); } );

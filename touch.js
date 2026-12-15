@@ -37,7 +37,7 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 
 		if ( stickId !== null ) return;
 		stickId = e.pointerId; sx = e.clientX; sy = e.clientY;
-		left.setPointerCapture( e.pointerId );
+		try { left.setPointerCapture( e.pointerId ); } catch {} // (keeps the drag when the thumb strays over the line)
 		stick.style.left = sx + 'px'; stick.style.top = sy + 'px';
 		stick.classList.add( 'on' ); stick.classList.remove( 'rest' ); knob.style.transform = '';
 
@@ -68,7 +68,7 @@ export function setupTouch( { player, look, toggleView, toggleFly } ) {
 
 	// looking: fingers on the right half
 	const lookers = new Map();
-	right.addEventListener( 'pointerdown', ( e ) => { lookers.set( e.pointerId, [ e.clientX, e.clientY ] ); right.setPointerCapture( e.pointerId ); } );
+	right.addEventListener( 'pointerdown', ( e ) => { lookers.set( e.pointerId, [ e.clientX, e.clientY ] ); try { right.setPointerCapture( e.pointerId ); } catch {} } );
 	right.addEventListener( 'pointermove', ( e ) => {
 
 		const p = lookers.get( e.pointerId );
