@@ -374,7 +374,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, viewHeight = 1080, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, impostors = true, viewHeight = 1080, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -871,7 +871,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: needleM, colors: needleColors, leaf: true } ]
 	} ) );
 	// near: the real trees in a ring around the player; far: impostors (forest.js)
-	const forest = createForest( { renderer, scene, kinds: forestKinds, half: HALF, ring: treeRing, gradientMap: GRADIENT, rim } );
+	const forest = createForest( { renderer, scene, kinds: forestKinds, half: HALF, ring: treeRing, impostors, gradientMap: GRADIENT, rim } );
 	// the trees and bushes (wood, leaves, shadow stand-ins, the impostors): the menu's "trees" switch (performance tests)
 	const treeMeshes = [ ...forest.meshes, ...forest.cards ];
 	if ( tex ) {

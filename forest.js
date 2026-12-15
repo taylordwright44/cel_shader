@@ -28,8 +28,9 @@ const VIEWS = 8;
  * @param {number} [o.cell=192] — an atlas cell, px
  * @param {THREE.Texture} o.gradientMap — the toon bands (world.js)
  * @param {Function} [o.rim] — ( strength ) => the rim light's emissive node (world.js)
+ * @param {boolean} [o.impostors=true] — false: every tree real (meshlets), all placed once; no ring, no bake
  */
-export function createForest( { renderer, scene, kinds, half, chunk = 48, ring = 3, cell = 192, gradientMap, rim = null } ) {
+export function createForest( { renderer, scene, kinds, half, chunk = 48, ring = 3, cell = 192, gradientMap, rim = null, impostors = true } ) {
 
 	const q = new THREE.Quaternion(), up = new THREE.Vector3( 0, 1, 0 ), v = new THREE.Vector3(), sv = new THREE.Vector3(), m4 = new THREE.Matrix4();
 	const zero = new THREE.Matrix4().makeScale( 0, 0, 0 );
@@ -61,7 +62,7 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 		let capacity = 1;
 		const n = 2 * ring + 1;
 		for ( let z = 0; z + n <= CN; z ++ ) for ( let x = 0; x + n <= CN; x ++ ) capacity = Math.max( capacity, S[ ( z + n ) * W + x + n ] - S[ z * W + x + n ] - S[ ( z + n ) * W + x ] + S[ z * W + x ] );
-		if ( CN < n ) capacity = Math.max( capacity, kind.list.length );
+		if ( CN < n || ! impostors ) capacity = Math.max( capacity, kind.list.length );
 
 		kind.meshes = kind.parts.map( ( part ) => {
 
@@ -118,6 +119,15 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 		}
 
 	};
+
+	// without impostors: every tree placed once (the whole map as one ring)
+	if ( ! impostors ) {
+
+		const all = Math.ceil( CN / 2 ), mid = Math.floor( CN / 2 );
+		const r0 = ring; ring = all; fillRing( mid, mid ); ring = r0;
+		return { meshes, cards: [], update() {} };
+
+	}
 
 	// ---- far: the bake
 	const imp = kinds.filter( ( k ) => k.impostor !== false );

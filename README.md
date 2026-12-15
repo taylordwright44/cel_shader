@@ -58,7 +58,7 @@ URL options are listed at the top of `main.js`, e.g. `?time=17&speed=0&pos=-760,
 | `character.js` | the player character: loading, procedural animation |
 | `touch.js` | touch controls: joystick, look, buttons |
 | `menu.js` | the settings menu (the readout opens it) |
-| `forest.js` | trees near (meshlets, in a ring of chunks around the player) and far (impostors baked at load) |
+| `forest.js` | the trees and bushes; on phones (or `?impostors=1`) real ones near, impostors baked at load beyond |
 | `trees.js` | procedural trees (conifers; broadleaf fallback) |
 | `pack.js` | loads and prepares the GLB models |
 | `meshlet-adopt.js` | hands prebuilt clusters to the meshlet pipeline |
