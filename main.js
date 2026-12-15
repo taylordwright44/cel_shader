@@ -536,7 +536,7 @@ async function main() {
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
-	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60;
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
 	const setView = ( third ) => { thirdPerson = third && hero !== null; hero?.setFirstPerson( ! thirdPerson ); };
@@ -859,12 +859,15 @@ async function main() {
 
 			const pitch = THREE.MathUtils.clamp( player.pitch - CAM_TILT, - 1.25, 0.9 ), cp = Math.cos( pitch );
 			const fx = - Math.sin( player.yaw ) * cp, fy = Math.sin( pitch ), fz = - Math.cos( player.yaw ) * cp;
-			const tx = player.x, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK, tz = player.z;
+			// (swimming: aimed higher than her head, just over the water — room for the camera above the surface)
+			camLift += ( ( player.swim ? Math.max( 0, SEA + 0.85 - ( player.y + CAM_HEIGHT ) ) : 0 ) - camLift ) * ( 1 - Math.exp( - 4 * frameDt ) );
+			const tx = player.x, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift, tz = player.z;
 			let d = CAM_DIST;
 			for ( let i = 1; i <= 24; i ++ ) {
 
 				const t = CAM_DIST * i / 24;
-				if ( groundAt( tx - fx * t, tz - fz * t ) + 0.4 > ty - fy * t ) { d = Math.max( 0.7, t - CAM_DIST / 24 ); break; }
+				// (above the ground, and above the water: its surface is seen from above only — under it, she'd swim in the sky)
+				if ( Math.max( groundAt( tx - fx * t, tz - fz * t ) + 0.4, SEA + 0.3 ) > ty - fy * t ) { d = Math.max( 0.7, t - CAM_DIST / 24 ); break; }
 
 			}
 			camDist = d < camDist ? d : camDist + ( d - camDist ) * ( 1 - Math.exp( - 4 * frameDt ) ); // in at once, out gently

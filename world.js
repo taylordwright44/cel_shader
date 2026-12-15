@@ -57,13 +57,18 @@ export const sunColorUniform = uniform( new THREE.Color( 1, 0.92, 0.78 ) );
 // slope behind a ridge, or a valley once the sun is behind a range, would stay sunlit. Per texel (8 m): march the
 // heightfield toward the light (out over the outer ring), the steepest rise above the ray → a soft shade. Every
 // material multiplies its received shadow by it (receivedShadowNode), the rim light too. Outside the inner world: 1.
+// Recomputed each time the light has moved ~0.25° (about once a second at the normal time speed), into the older of
+// two maps: shading cross-fades from the one before to the newest over the time until the next (uTerrainMix: the
+// second map's weight), so the hills' shadows creep rather than jump.
 const TSN = 1024;
-const terrainShadowRT = new THREE.RenderTarget( TSN, TSN, { type: THREE.HalfFloatType, depthBuffer: false } );
+const terrainShadowRTs = [ 0, 1 ].map( () => new THREE.RenderTarget( TSN, TSN, { type: THREE.HalfFloatType, depthBuffer: false } ) );
+const uTerrainMix = uniform( 0 );
 const terrainSun = () => {
 
-	const p = positionWorld.xz;
+	const p = positionWorld.xz, uv = p.add( HALF ).div( WORLD );
 	const inside = max( abs( p.x ), abs( p.y ) ).lessThan( HALF );
-	return select( inside, texture( terrainShadowRT.texture, p.add( HALF ).div( WORLD ) ).level( 0 ).r, float( 1 ) );
+	const s = mix( texture( terrainShadowRTs[ 0 ].texture, uv ).level( 0 ).r, texture( terrainShadowRTs[ 1 ].texture, uv ).level( 0 ).r, uTerrainMix );
+	return select( inside, s, float( 1 ) );
 
 };
 // clouds: one flat layer CLOUD_ALT up, drifting with the wind high up (24 m/s); how much of the sky they cover is
@@ -1152,15 +1157,30 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		return vec3( float( 1 ).sub( smoothstep( - 0.015, 0.025, occ ) ) ); // soft over the sun's disc
 
 	} )() } ) );
-	const lastDir = new THREE.Vector3();
+	const lastDir = new THREE.Vector3( 0, 0, 0 );
+	let newest = 0, shadowAt = 0, shadowEvery = 1;
 	const updateTerrainShadow = ( renderer ) => {
 
-		if ( lastDir.dot( sunDirUniform.value ) > 0.99999 ) return; // (~0.25°)
+		const now = performance.now() / 1000;
+		// the fade from the map before to the newest, over the time the last one took to come (0.15–3 s)
+		const fade = Math.min( 1, ( now - shadowAt ) / shadowEvery );
+		uTerrainMix.value = newest === 1 ? fade : 1 - fade;
+		const d = lastDir.dot( sunDirUniform.value );
+		if ( d > 0.99999 ) return; // (~0.25°)
+		const jump = d < 0.9998 || lastDir.lengthSq() === 0; // (~1.1°: the time set, not passing — no fade)
 		lastDir.copy( sunDirUniform.value );
+		shadowEvery = THREE.MathUtils.clamp( now - shadowAt, 0.15, 3 ); shadowAt = now;
+		newest = 1 - newest;
 		const prev = renderer.getRenderTarget();
-		renderer.setRenderTarget( terrainShadowRT );
-		shadowQuad.render( renderer );
+		for ( const i of jump ? [ 0, 1 ] : [ newest ] ) {
+
+			renderer.setRenderTarget( terrainShadowRTs[ i ] );
+			shadowQuad.render( renderer );
+
+		}
+
 		renderer.setRenderTarget( prev );
+		uTerrainMix.value = newest === 1 ? 0 : 1; // (the map before, fully, at first)
 
 	};
 
@@ -1170,7 +1190,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		scene, sun, time, treeMeshes, forest, colliders,
 		// (for the menu's benchmark)
 		parts: { rocks: [ rockMesh ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
-		updateTerrainShadow, terrainShadowNode, terrainShadowTexture: terrainShadowRT.texture,
+		updateTerrainShadow, terrainShadowNode, 
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },
 		maps: { fine, coarse }, // (debugging: the grids)
