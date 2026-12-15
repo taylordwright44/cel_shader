@@ -28,3 +28,6 @@ own Draco option writes plain GLB), 879 KB → 163 KB:
     npx gltf-transform draco in.glb out.glb --method edgebreaker --quantize-position 14 --quantize-normal 10 --quantize-texcoord 12
 
 pack.js loads them through DRACOLoader (decoder: three/examples/jsm/libs/draco/).
+
+The pack has no conifers: pack.js builds pines its way (a bark trunk, branch whorls of needle-sprig cards, the
+sprig mask painted on a canvas at load), with the same leaf material, soft normals and shadow stand-in.

@@ -16,7 +16,7 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 const BARK_V = 6.2; // metres of bark a texture repeat (v)
 
 // a tube along a curve through pts, radius radius( t ) (t 0 … 1 along it), its end closed to a point
-function tube( out, pts, radius, sides = 8, step = 0.5 ) {
+export function tube( out, pts, radius, sides = 8, step = 0.5 ) {
 
 	const curve = new THREE.CatmullRomCurve3( pts );
 	const len = curve.getLength(), n = Math.max( 2, Math.ceil( len / step ) );

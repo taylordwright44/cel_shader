@@ -13,7 +13,7 @@ import { MeshToonNodeMaterial } from 'three/webgpu';
 import { fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt } from 'three/tsl';
 import { createNoise3, fbm, mulberry32 } from './lib/noise.js';
 import { broadleafTree, coniferTree } from './trees.js';
-import { loadPack } from './pack.js';
+import { loadPack, needleMask, pineTree } from './pack.js';
 import { createRockGeometry } from './lib/rock.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain-gen.js';
@@ -781,7 +781,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// - no outline around every card (the outline pass skips normal.w = 1); the wood keeps its outlines
 	// - a sway, more up high, and a flutter
 	const cardShadow = new WeakMap(); // (not in userData: that's serialized)
-	const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03 } = {} ) => {
+	const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3 } = {} ) => {
 
 		// (the slow terms per vertex: cards overlap many deep, so per pixel the noises and the cloud and hill
 		// shadows cost several ms)
@@ -792,7 +792,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const shade = mix( float( 0.66 ), float( 1.12 ), smoothstep( height * 0.3, height, positionGeometry.y ) );
 		const sunSide = smoothstep( - 0.35, 0.45, dot( normalWorld, sunDirUniform ) );
 		const col = color( 0xffffff ).mul( shade ).mul( leafNoise.mul( 0.14 ).add( 1 ) ).mul( mix( vec3( 0.8, 0.95, 1.1 ), vec3( 1.07, 1.03, 0.88 ), sunSide ) );
-		const m = toon( { colorNode: vec4( col, a.mul( lod.mul( 0.35 ).add( 1 ) ) ), rimStrength: 0.3 } );
+		const m = toon( { colorNode: vec4( col, a.mul( lod.mul( 0.35 ).add( 1 ) ) ), rimStrength } );
 		m.alphaTest = 0.5;
 		m.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
 		cardShadow.set( m, shadowed ); // (the hills' and clouds' shadow on the cards: per vertex)
@@ -859,6 +859,17 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02 } ), colors: leafColors, leaf: true, cutout: true, cast: bushShadows }
 			]
 		} ) );
+		// pines: the pack has none — built its way (pack.js: a bark trunk, branch whorls of needle-sprig cards)
+		const needles = needleMask( seed );
+		const pineColors = [ new THREE.Color( 0x2c6a3c ), new THREE.Color( 0x37763f ), new THREE.Color( 0x285c3a ) ]; // (deeper than the solid crowns': lit cards read paler)
+		[ 0, 1 ].map( ( k ) => pineTree( mulberry32( 77 + k * 5 ), 12 + k * 1.2 ) ).forEach( ( kind, k, all ) => forestKinds.push( {
+			name: 'conifer', list: conifer.filter( ( t, i ) => i % all.length === k ),
+			parts: [
+				{ geo: kind.wood, mat: woodM.bark },
+				{ geo: kind.leaves, mat: cardMaterial( needles, kind.height, { light: 0.6, flutterAmp: 0.015, rimStrength: 0.08 } ), colors: pineColors, leaf: true, cutout: true, cast: false },
+				{ geo: kind.shadow, mat: shadowM, shadowOnly: true }
+			]
+		} ) );
 		instanced( pack.lantern, paintedM( tex.sgLantern, 0.3 ), lanterns, ( t ) => at( t, - 0.05, 1 ) ).name = 'lantern';
 		instanced( pack.bridge, paintedM( tex.sgBridge, 0.3 ), bridges, ( t ) => { q.setFromAxisAngle( up, t.rot ).multiply( qx.setFromAxisAngle( xAxis, t.pitch ) ); m4.compose( v.set( t.x, t.y, t.z ), q, sv.set( t.hs, t.hs, t.len ) ); } ).name = 'bridge';
 
@@ -866,7 +877,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		name: 'broadleaf', list: broad.filter( ( t, i ) => i % broadKinds.length === k ),
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: leafM, colors: leafColors, leaf: true } ]
 	} ) );
-	coniferKinds.forEach( ( kind, k ) => forestKinds.push( {
+	if ( ! pack ) coniferKinds.forEach( ( kind, k ) => forestKinds.push( {
 		name: 'conifer', list: conifer.filter( ( t, i ) => i % coniferKinds.length === k ), scale: 1.05,
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: needleM, colors: needleColors, leaf: true } ]
 	} ) );
