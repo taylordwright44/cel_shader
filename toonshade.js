@@ -12,17 +12,23 @@
 import * as THREE from 'three/webgpu';
 import { attribute, float, texture, uv, uniform, vec4, cameraViewMatrix } from 'three/tsl';
 
+// the occlusion bias's scale, live (1: as `strength` says; tuning, a menu)
+export const occlusionScale = uniform( 1 );
+
 const SKIP = /EyeIris|EyeWhite|EyeHighlight|FaceEyeline|FaceBrow|FaceMouth|Face_00|\(Outline\)/; // (the face: its own normals, below — the occlusion bias faded the mouth)
 
 /**
  * @param {Object} vrm — three-vrm's VRM (its scene's world matrices current, in its rest pose)
  * @param {Object} [o]
  * @param {number} [o.strength=0.55] — how far the occlusion shifts the shadow line (MToon's shading shift units)
- * @param {number} [o.face=0.8] — how much of the face normal is the ellipsoid's
+ * @param {number} [o.face=0.95] — how much of the face normal is the ellipsoid's (setFaceNormals)
+ * @param {number} [o.mouth=0.35] — the patch about the mouth that keeps its own normals (setFaceNormals)
+ * @param {number} [o.smooth=20] — rings of averaging of the body skin's normals (smoothSkinNormals)
  */
-export function enhanceShading( vrm, { strength = 0.55, face = 0.8 } = {} ) {
+export function enhanceShading( vrm, { strength = 0.55, face = 0.95, mouth = 0.35, smooth = 20 } = {} ) {
 
 	vrm.scene.updateMatrixWorld( true );
+	smoothSkinNormals( vrm, { iterations: smooth } ); // (first: the occlusion's rays start about these normals)
 	const meshes = [];
 	vrm.scene.traverse( ( o ) => { if ( o.isMesh && o.geometry.attributes.position && o.geometry.attributes.normal ) meshes.push( o ); } );
 	const matName = ( o ) => [].concat( o.material )[ 0 ]?.name ?? '';
@@ -122,31 +128,68 @@ export function enhanceShading( vrm, { strength = 0.55, face = 0.8 } = {} ) {
 			let shift = float( m.shadingShiftFactor ?? 0 );
 			if ( m.shadingShiftTexture ) shift = shift.add( texture( m.shadingShiftTexture, uv() ).r.mul( m.shadingShiftTextureScale ?? 1 ) );
 			// (open: ~0.7–1 → little shift; a crease or under the chin: well into shadow)
-			m.shadingShiftNode = shift.sub( float( 1 ).sub( attribute( 'toonOcclusion', 'float' ) ).mul( strength * 1.6 ) );
+			m.shadingShiftNode = shift.sub( float( 1 ).sub( attribute( 'toonOcclusion', 'float' ) ).mul( occlusionScale.mul( strength * 1.6 ) ) );
 			m.needsUpdate = true;
 
 		}
 
 	}
 
+	setFaceNormals( vrm, { face, mouth } );
+
+}
+
+/**
+ * The face's lighting normals: mostly a head-shaped ellipsoid's, so the light lays one clean shadow edge across it.
+ * In their own attribute, turned with the head bone (the face is rigid on it) into view space as the materials'
+ * normalNode — the geometry's own normals stay for the outline, which is pushed out along them (reshaped, the face's
+ * outline shell covered the eyes). Can be run again (tuning): it replaces its attribute and nodes.
+ * @param {Object} vrm — in its rest pose, world matrices current
+ * @param {Object} [o]
+ * @param {number} [o.face=0.8] — how much of the face normal is the ellipsoid's
+ * @param {number} [o.back=0.015] — m: the ellipsoid's centre behind the head bone (deeper: a flatter face, the shadow edge further round)
+ * @param {number[]} [o.radii=[ 1, 1.15, 0.85 ]] — its shape: width, height, depth
+ * @param {number} [o.mouth=1] — the size of the patch about the mouth that keeps its own normals (0: none)
+ */
+export function setFaceNormals( vrm, { face = 0.8, back = 0.015, radii = [ 1, 1.15, 0.85 ], mouth: mouthScale = 1 } = {} ) {
+
+	const meshes = [];
+	vrm.scene.traverse( ( o ) => { if ( o.isMesh && o.geometry.attributes.position && o.geometry.attributes.normal ) meshes.push( o ); } );
+	const matName = ( o ) => [].concat( o.material )[ 0 ]?.name ?? '';
+	const p = new THREE.Vector3(), N = new THREE.Vector3();
+	const W = new Map( meshes.map( ( o ) => {
+
+		const pos = o.geometry.attributes.position, out = new Float32Array( pos.count * 3 );
+		for ( let i = 0; i < pos.count; i ++ ) { p.fromBufferAttribute( pos, i ).applyMatrix4( o.matrixWorld ); p.toArray( out, i * 3 ); }
+		return [ o, out ];
+
+	} ) );
+
 	// ---- the face: its lighting normals mostly the head's ellipsoid. In their own attribute, turned with the head
 	// bone (the face is rigid on it) into view space as the materials' normalNode — the geometry's own normals stay
 	// for the outline, which is pushed out along them (reshaped, the face's outline shell covered the eyes)
 	const head = vrm.humanoid.getRawBoneNode( 'head' ), eye = vrm.humanoid.getRawBoneNode( 'leftEye' );
-	let skeleton = null;
-	for ( const o of meshes ) if ( o.isSkinnedMesh ) { skeleton = o.skeleton; break; }
+	let skeleton = null, skinned = null;
+	for ( const o of meshes ) if ( o.isSkinnedMesh ) { skeleton = o.skeleton; skinned = o; break; }
+	// a bone's rest (bind) position in the world, whatever pose it's in now: the mesh's world × bind × inverse(boneInverse)
+	const restPos = ( b ) => {
+
+		const i = skeleton.bones.indexOf( b );
+		return i < 0 ? b.getWorldPosition( new THREE.Vector3() ) : new THREE.Vector3().setFromMatrixPosition( new THREE.Matrix4().copy( skinned.matrixWorld ).multiply( skinned.bindMatrix ).multiply( new THREE.Matrix4().copy( skeleton.boneInverses[ i ] ).invert() ) );
+
+	};
 	const hi = skeleton ? skeleton.bones.indexOf( head ) : - 1;
 	if ( head && hi >= 0 ) {
 
-		const hp = head.getWorldPosition( new THREE.Vector3() );
-		const ey = eye ? eye.getWorldPosition( new THREE.Vector3() ).y : hp.y + 0.07;
+		const hp = restPos( head );
+		const ey = eye ? restPos( eye ).y : hp.y + 0.07;
 		// the ellipsoid's centre: level with the eyes, set back into the head; taller than wide, shallower than wide
-		const C = new THREE.Vector3( hp.x, ey - 0.01, hp.z - 0.015 ), R = new THREE.Vector3( 1, 1.15, 0.85 );
+		const C = new THREE.Vector3( hp.x, ey - 0.01, hp.z - back ), R = new THREE.Vector3( ...radii );
 		// the mouth: its own normals kept about it (its line reads partly by the crease's shading), blending out
 		const mouthMesh = meshes.find( ( o ) => /FaceMouth/.test( matName( o ) ) );
-		const mouth = mouthMesh ? new THREE.Box3().setFromBufferAttribute( new THREE.BufferAttribute( W.get( mouthMesh ), 3 ) ) : null;
-		const mouthC = mouth?.getCenter( new THREE.Vector3() ), mouthR = mouth ? Math.max( 0.02, mouth.getSize( new THREE.Vector3() ).x * 0.75 ) : 0;
-		const faceMeshes = meshes.filter( ( o ) => o.isSkinnedMesh && /SKIN|FaceBrow|FaceEyeline/.test( matName( o ) ) && /^Face/.test( o.name ) ); // (the mouth keeps its own: reshaped it faded)
+		const mouth = mouthMesh && mouthScale > 0 ? new THREE.Box3().setFromBufferAttribute( new THREE.BufferAttribute( W.get( mouthMesh ), 3 ) ) : null;
+		const mouthC = mouth?.getCenter( new THREE.Vector3() ), mouthR = mouth ? Math.max( 0.02, mouth.getSize( new THREE.Vector3() ).x * 0.75 * mouthScale ) : 0;
+		const faceMeshes = meshes.filter( ( o ) => o.isSkinnedMesh && /SKIN|FaceBrow|FaceEyeline|FaceEyelash/.test( matName( o ) ) && /^Face/.test( o.name ) ); // (the mouth keeps its own: reshaped it faded)
 		// mesh space → world for what rides on the head: the head bone × its inverse bind × the mesh's bind matrix
 		const m4 = new THREE.Matrix4(), uHead = uniform( new THREE.Matrix3() ).onObjectUpdate( () => {
 
@@ -181,5 +224,72 @@ export function enhanceShading( vrm, { strength = 0.55, face = 0.8 } = {} ) {
 		}
 
 	}
+
+}
+
+/**
+ * Smoothed normals for the skin's lighting (the body's; the face has its own, setFaceNormals): the anatomy's small
+ * bumps (collarbones, ribs, the bust's underside) cut a hard toon shadow line into blotches; averaged over the mesh
+ * several rings out, the light lays a few large clean shapes, the way hand-edited normals do on fighting-game
+ * characters. Replaces the geometry's normals (kept as `normalOriginal` for re-runs), so the outline shell and the
+ * screen-space outlines see the same smooth surface; the hard splits at UV seams are welded on the way.
+ * @param {Object} vrm
+ * @param {Object} [o]
+ * @param {number} [o.iterations=8] — rings of averaging (0: the model's own)
+ * @param {RegExp} [o.materials=/Body_00_SKIN/]
+ */
+export function smoothSkinNormals( vrm, { iterations = 8, materials = /Body_00_SKIN/ } = {} ) {
+
+	vrm.scene.traverse( ( o ) => {
+
+		if ( ! o.isMesh || ! materials.test( [].concat( o.material )[ 0 ]?.name ?? '' ) ) return;
+		const g = o.geometry, pos = g.attributes.position;
+		if ( ! g.attributes.normalOriginal ) g.setAttribute( 'normalOriginal', g.attributes.normal.clone() );
+		const src = g.attributes.normalOriginal, n = pos.count;
+		// weld: one id per position (UV seams split vertices)
+		const ids = new Int32Array( n ), map = new Map();
+		let count = 0;
+		for ( let i = 0; i < n; i ++ ) {
+
+			const k = `${ Math.round( pos.getX( i ) * 1e4 ) },${ Math.round( pos.getY( i ) * 1e4 ) },${ Math.round( pos.getZ( i ) * 1e4 ) }`;
+			let id = map.get( k );
+			if ( id === undefined ) { id = count ++; map.set( k, id ); }
+			ids[ i ] = id;
+
+		}
+
+		// neighbours (welded) from the triangles
+		const nb = Array.from( { length: count }, () => new Set() ), idx = g.index;
+		const tri = ( t ) => ids[ idx ? idx.getX( t ) : t ];
+		for ( let t = 0; t < ( idx ? idx.count : n ); t += 3 ) {
+
+			const a = tri( t ), b = tri( t + 1 ), c = tri( t + 2 );
+			nb[ a ].add( b ).add( c ); nb[ b ].add( a ).add( c ); nb[ c ].add( a ).add( b );
+
+		}
+
+		let N = new Float32Array( count * 3 );
+		for ( let i = 0; i < n; i ++ ) { N[ ids[ i ] * 3 ] += src.getX( i ); N[ ids[ i ] * 3 + 1 ] += src.getY( i ); N[ ids[ i ] * 3 + 2 ] += src.getZ( i ); }
+		const norm = ( A ) => { for ( let i = 0; i < count; i ++ ) { const l = Math.hypot( A[ i * 3 ], A[ i * 3 + 1 ], A[ i * 3 + 2 ] ) || 1; A[ i * 3 ] /= l; A[ i * 3 + 1 ] /= l; A[ i * 3 + 2 ] /= l; } return A; };
+		norm( N );
+		for ( let it = 0; it < iterations; it ++ ) {
+
+			const M = new Float32Array( count * 3 );
+			for ( let i = 0; i < count; i ++ ) {
+
+				M[ i * 3 ] = N[ i * 3 ]; M[ i * 3 + 1 ] = N[ i * 3 + 1 ]; M[ i * 3 + 2 ] = N[ i * 3 + 2 ];
+				for ( const j of nb[ i ] ) { M[ i * 3 ] += N[ j * 3 ]; M[ i * 3 + 1 ] += N[ j * 3 + 1 ]; M[ i * 3 + 2 ] += N[ j * 3 + 2 ]; }
+
+			}
+
+			N = norm( M );
+
+		}
+
+		const out = g.attributes.normal;
+		for ( let i = 0; i < n; i ++ ) out.setXYZ( i, N[ ids[ i ] * 3 ], N[ ids[ i ] * 3 + 1 ], N[ ids[ i ] * 3 + 2 ] );
+		out.needsUpdate = true;
+
+	} );
 
 }

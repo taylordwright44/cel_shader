@@ -24,18 +24,26 @@ const SWATCHES = {
 	bottoms: [ '#1c1c22', '#2f3f73', '#6b4a33', '#8a8f96', '#7a2f3a', '#f0eee6' ],
 	shoes: [ '#1a1a1a', '#f4f4f0', '#7a4a2a', '#b33a3a', '#3f6fb4' ]
 };
-const PART_NAMES = { top: 'top', bottoms: 'bottoms', shoes: 'shoes', hairBack: 'long hair' };
+const PART_NAMES = { hair: 'long hair' };
+// the bodies to start from (VRoid Studio's default girl and boy, models/README.md): file in models/, and a hair part
+// (another VRoid model whose hair she wears: character.js graftHair)
+export const BASES = {
+	girl: { file: 'girl', hair: 'player' },
+	boy: { file: 'boy', chest: false }
+};
 
 /**
  * @param {Object} o
  * @param {Object} o.appearance — appearance.js's { apply, offers }
  * @param {Function} [o.onClose]
+ * @param {Function} [o.onBase] — (base name) → Promise: load that body (the look is applied to it by setAppearance)
  */
-export function createCreator( { appearance, onClose = () => {} } ) {
+export function createCreator( { appearance, onClose = () => {}, onBase = null } ) {
 
 	let look = appearance.apply( loadLook() );
 	const save = () => { try { localStorage.setItem( KEY, JSON.stringify( look ) ); } catch { /* private mode */ } };
 	const update = () => { look = appearance.apply( look ); save(); };
+	let loading = false;
 
 	const panel = document.createElement( 'div' );
 	panel.id = 'creator';
@@ -53,6 +61,27 @@ export function createCreator( { appearance, onClose = () => {} } ) {
 		done.addEventListener( 'click', () => api.toggle( false ) );
 		head.append( done );
 		panel.append( head );
+
+		if ( onBase ) {
+
+			const row = h( 'div', 'parts' );
+			for ( const b of Object.keys( BASES ) ) {
+
+				const btn = h( 'button', look.base === b ? 'on' : '', b );
+				btn.addEventListener( 'click', async () => {
+
+					if ( look.base === b || loading ) return;
+					loading = true; look.base = b; save(); render();
+					try { await onBase( b ); } finally { loading = false; render(); }
+
+				} );
+				row.append( btn );
+
+			}
+
+			panel.append( row );
+
+		}
 
 		panel.append( h( 'h3', null, 'body' ) );
 		for ( const [ key, label ] of SLIDERS ) {

@@ -31,3 +31,16 @@ pack.js loads them through DRACOLoader (decoder: three/examples/jsm/libs/draco/)
 
 The pack has no conifers: pack.js builds pines its way (a bark trunk, branch whorls of needle-sprig cards, the
 sprig mask painted on a canvas at load), with the same leaf material, soft normals and shadow stand-in.
+
+## characters
+
+VRoid Studio (2.17) exports, textures recompressed to KTX2 by vrm-ktx2.py (`python3 vrm-ktx2.py in.vrm out.vrm`):
+
+| file | what | used as |
+|---|---|---|
+| girl.vrm | VRoid's default girl, no clothes (painted underwear), short scalp cap only | creator base "girl" (the default) |
+| boy.vrm | VRoid's default boy, the same | creator base "boy" |
+| player.vrm | the first character (clothed; its export cut the body away under the shirt) | the girl's long hair (character.js graftHair), and `?avatar=player` |
+
+The bases share one body mesh and face (58 expression shape keys). Hair parts are taken from another VRoid model at
+load and bound to the base's bones by name (creator.js BASES).

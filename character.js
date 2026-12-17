@@ -15,7 +15,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { DECODERS } from './paths.js';
 import { enhanceShading } from './toonshade.js';
-import { uniform, positionWorld } from 'three/tsl';
+import { HERO_LAYER, HERO_SHADOW_LAYER } from './herolight.js';
+import { uniform, positionWorld, mrt, vec4, normalView } from 'three/tsl';
 import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
 
@@ -40,7 +41,7 @@ const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a 
 // compressed format; one transcoder for every character loaded
 let ktx2 = null;
 
-export async function loadCharacter( url, renderer, { light = null, toon = true } = {} ) {
+async function loadVRM( url, renderer ) {
 
 	const loader = new GLTFLoader();
 	if ( renderer ) loader.setKTX2Loader( ktx2 ??= new KTX2Loader().setTranscoderPath( DECODERS + 'basis/' ).detectSupport( renderer ) );
@@ -50,22 +51,178 @@ export async function loadCharacter( url, renderer, { light = null, toon = true 
 	VRMUtils.removeUnnecessaryVertices( gltf.scene );
 	VRMUtils.combineSkeletons( gltf.scene );
 	VRMUtils.rotateVRM0( vrm ); // (a VRM 0.x faces −Z: turned to +Z like a 1.0)
+	return vrm;
+
+}
+
+// VRoid's hair mesh (material Hair_NN_HAIR; not HairBack, the scalp cap on the body)
+const HAIR = /(^|_)Hair_\d+_HAIR/;
+
+/**
+ * Another VRoid model's hair onto this one (a hair part: `donor`, a VRM URL). VRoid characters share bone names, so
+ * the hair is bound to this model's bones by name; its own bones (J_Sec_Hair…) are added under this head. The bones'
+ * own axes may differ between the files (a model that went through Blender has them turned), so everything is placed
+ * by world rest transforms: the hair stands as it stood on the donor, moved by the difference of the heads' positions
+ * (both stand upright in the rest pose). Its springs come along, with the colliders they hit (on the same-named
+ * bones here). The model's own hair meshes are removed (the scalp cap stays).
+ */
+async function graftHair( vrm, donorUrl, renderer ) {
+
+	const donor = await loadVRM( donorUrl, renderer );
+	if ( ( donor.meta?.metaVersion === '0' ) !== ( vrm.meta?.metaVersion === '0' ) ) { console.warn( 'hair: VRM 0.x and 1.0 mixed, skipped' ); return; }
+	const isHair = ( o ) => o.isSkinnedMesh && HAIR.test( [].concat( o.material )[ 0 ].name );
+	const hairs = [], own = [];
+	donor.scene.traverse( ( o ) => { if ( isHair( o ) ) hairs.push( o ); } );
+	vrm.scene.traverse( ( o ) => { if ( isHair( o ) ) own.push( o ); } );
+	for ( const o of own ) o.removeFromParent();
+	donor.scene.updateMatrixWorld( true );
+	vrm.scene.updateMatrixWorld( true );
+
+	// donor world → this model's world: the heads' offset
+	const head = ( r ) => r.scene.getObjectByName( 'J_Bip_C_Head' ) ?? r.humanoid.getRawBoneNode( 'head' );
+	const hd = head( donor ), hv = head( vrm );
+	if ( ! hd || ! hv ) { console.warn( 'hair: no head bone' ); return; }
+	const T = new THREE.Matrix4().makeTranslation( hv.getWorldPosition( new THREE.Vector3() ).sub( hd.getWorldPosition( new THREE.Vector3() ) ) );
+	// a donor object's world rest transform here
+	const restHere = ( o ) => T.clone().multiply( o.matrixWorld );
+	// o (an Object3D) placed under `parent` at world transform W
+	const placeAt = ( o, parent, W ) => {
+
+		parent.add( o );
+		new THREE.Matrix4().copy( parent.matrixWorld ).invert().multiply( W ).decompose( o.position, o.quaternion, o.scale );
+		o.updateMatrixWorld( true );
+
+	};
+
+	const map = new Map(); // donor bone → this model's
+	const mapBone = ( b ) => {
+
+		if ( ! b || b === donor.scene ) return vrm.scene;
+		if ( map.has( b ) ) return map.get( b );
+		let m = vrm.scene.getObjectByName( b.name );
+		if ( ! m ) {
+
+			m = new THREE.Bone();
+			m.name = b.name;
+			placeAt( m, mapBone( b.parent ), restHere( b ) );
+
+		}
+
+		map.set( b, m );
+		return m;
+
+	};
+
+	for ( const h of hairs ) {
+
+		// only the bones the hair is weighted to (and their parents): not the donor's clothes'
+		const idx = h.geometry.attributes.skinIndex, w = h.geometry.attributes.skinWeight, used = new Set();
+		for ( let i = 0; i < idx.count; i ++ ) for ( let k = 0; k < 4; k ++ ) if ( w.getComponent( i, k ) > 0 ) used.add( idx.getComponent( i, k ) );
+		const bones = [], inverses = [];
+		h.skeleton.bones.forEach( ( b, i ) => {
+
+			if ( ! used.has( i ) ) { bones.push( new THREE.Bone() ); inverses.push( new THREE.Matrix4() ); return; }
+			const m = mapBone( b );
+			bones.push( m );
+			// at rest: m's world × this = T × (the donor's rest skinning for this bone)
+			inverses.push( new THREE.Matrix4().copy( m.matrixWorld ).invert().multiply( restHere( b ) ).multiply( h.skeleton.boneInverses[ i ] ) );
+
+		} );
+		h.removeFromParent();
+		vrm.scene.add( h );
+		h.bind( new THREE.Skeleton( bones, inverses ), h.bindMatrix.clone() );
+
+	}
+
+	// the springs whose bones came along; their colliders onto the same-named bones here
+	const sbm = vrm.springBoneManager, dsbm = donor.springBoneManager;
+	if ( ! sbm || ! dsbm ) return;
+	const groups = new Map();
+	const mapGroup = ( g ) => {
+
+		if ( ! groups.has( g ) ) groups.set( g, { name: g.name, colliders: g.colliders.map( ( c ) => {
+
+			const W = restHere( c );
+			placeAt( c, mapBone( c.parent ), W ); // (the collider itself: an Object3D with its shape)
+			return c;
+
+		} ) } );
+		return groups.get( g );
+
+	};
+	for ( const j of dsbm.joints ) {
+
+		if ( ! map.has( j.bone ) || ! /hair/i.test( j.bone.name ) ) continue;
+		sbm.addJoint( new VRMSpringBoneJoint( map.get( j.bone ), j.child ? mapBone( j.child ) : null, { ...j.settings }, j.colliderGroups.map( mapGroup ) ) );
+
+	}
+
+}
+
+export async function loadCharacter( url, renderer, { light = null, lightsNode = null, toon = true, hair = null, chest = true } = {} ) {
+
+	const vrm = await loadVRM( url, renderer );
+	if ( hair ) await graftHair( vrm, hair, renderer );
 	// no shadow of herself on herself: the shadow map's texels (~3.4 cm) are coarse next to her arms, hair and body, so
 	// they'd shade her in blotches. Her materials look the shadow up half a metre toward the light (`light`, the sun
 	// or the moon): along the light's direction, so the same texel, only the depth compared — what's nearer than
 	// that (herself) no longer shadows her; trees, bridges, cliffs still do. She still casts her shadow on the world
 	const toLight = uniform( new THREE.Vector3( 0, 1, 0 ) ), SELF = 0.5;
 	const shadowAt = positionWorld.add( toLight.mul( SELF ) );
+	// With `lightsNode` (herolight.js: her own key light, whose shadow map holds only the world) none of that is
+	// needed: she's lit by it alone and kept on her own layer, out of its shadow map
 	vrm.scene.traverse( ( o ) => {
 
+		if ( lightsNode ) o.layers.set( HERO_LAYER );
 		if ( ! o.isMesh ) return;
 		o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
-		for ( const m of [].concat( o.material ) ) m.receivedShadowPositionNode = shadowAt;
+		for ( const m of [].concat( o.material ) ) {
+
+			if ( lightsNode ) m.lightsNode = lightsNode; else m.receivedShadowPositionNode = shadowAt;
+
+		}
 
 	} );
 
 	// the face's clean shadow edge, and the occlusion bias on the shadow line (toonshade.js): in the rest pose
+	// VRoid 2.x exports the face skin with its shading shift far up (0.71: the face all but never in shadow, so it
+	// reads flat and pale next to the body); the first character's had the body's (−0.05). The body's it is
+	const mats = [];
+	vrm.scene.traverse( ( o ) => { if ( o.isMesh ) mats.push( ...[].concat( o.material ) ); } );
+	const bodySkin = mats.find( ( m ) => /Body_00_SKIN/.test( m.name ) && 'shadingShiftFactor' in m );
+	if ( bodySkin ) for ( const m of mats ) if ( /Face_00_SKIN/.test( m.name ) && m.shadingShiftFactor > bodySkin.shadingShiftFactor ) m.shadingShiftFactor = bodySkin.shadingShiftFactor;
+	// one toon look over every part (VRoid 2.x varies it: hair 0.8, body 0.95, face 0.91; and adds a matcap sheen
+	// and a faint rim on the skin, a glossy 3D look against flat cel shading): a hard, even shadow edge, no sheen.
+	// The skin's normal map goes too: its fine bumps, cut by a hard shadow edge, broke the light into cloudy islands
+	// over the chest and arms (cel skin is smooth: the shapes come from the normals, toonshade.js)
+	if ( toon ) for ( const m of mats ) {
+
+		if ( ! ( 'shadingToonyFactor' in m ) ) continue;
+		if ( /SKIN/.test( m.name ) ) m.normalMap = null;
+		m.shadingToonyFactor = 0.95;
+		m.matcapFactor?.setRGB( 0, 0, 0 );
+		m.parametricRimColorFactor?.setRGB( 0, 0, 0 );
+
+	}
 	if ( toon ) enhanceShading( vrm );
+	// the face's decals (eyes, lashes, eye lines, brows: see-through cards just over the skin). The normal target
+	// isn't blended, so a card wrote its own normal over its whole rectangle, the empty part too: the outline pass's
+	// crease test drew the card edges as lines round and under the eyes, and (with normal.w = 1 alone) the AO read
+	// the cards as a dent round the eyes. So the empty part is cut (alphaTest) and the painted part kept out of the
+	// outlines (main.js: normal.w = 1)
+	vrm.scene.traverse( ( o ) => {
+
+		if ( ! o.isMesh ) return;
+		for ( const m of [].concat( o.material ) ) {
+
+			if ( ! m.isNodeMaterial || ! m.transparent || ! /Eye|FaceBrow/.test( m.name ) || / \(Outline\)/.test( m.name ) ) continue;
+			m.alphaTest = Math.max( m.alphaTest, 0.1 );
+			m.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
+			m.needsUpdate = true;
+
+		}
+
+	} );
 
 	// physics (above): tune the model's springs, add the chest's, all in a frame that follows her over the ground
 	const physicsFrame = new THREE.Object3D();
@@ -80,7 +237,7 @@ export async function loadCharacter( url, renderer, { light = null, toon = true 
 
 		}
 		const has = ( b ) => [ ...sbm.joints ].some( ( j ) => j.bone === b );
-		for ( const side of [ 'L', 'R' ] ) {
+		for ( const side of chest ? [ 'L', 'R' ] : [] ) { // (chest: false — no bounce, e.g. the boy, whose model has the bones too)
 
 			const b1 = vrm.scene.getObjectByName( `J_Sec_${ side }_Bust1` ), b2 = vrm.scene.getObjectByName( `J_Sec_${ side }_Bust2` );
 			if ( ! b1 || ! b2 || has( b1 ) ) continue;
@@ -320,7 +477,7 @@ export async function loadCharacter( url, renderer, { light = null, toon = true 
 	};
 
 	/** first person: only her shadow (layer 1: seen by the sun's shadow camera, not the main camera) */
-	const setFirstPerson = ( on ) => vrm.scene.traverse( ( o ) => o.layers.set( on ? 1 : 0 ) );
+	const setFirstPerson = ( on ) => vrm.scene.traverse( ( o ) => o.layers.set( lightsNode ? ( on ? HERO_SHADOW_LAYER : HERO_LAYER ) : ( on ? 1 : 0 ) ) );
 
 	// her eyes' height (the camera in first person), from the rest pose
 	vrm.scene.updateMatrixWorld( true );
@@ -333,6 +490,6 @@ export async function loadCharacter( url, renderer, { light = null, toon = true 
 	/** her size (1: as made): the model scaled, feet on the ground; the eyes' height follows */
 	const setHeight = ( k ) => { height = k; vrm.scene.scale.setScalar( k ); };
 
-	return { vrm, object: vrm.scene, update, dispose, setFirstPerson, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
+	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
 
 }

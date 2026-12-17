@@ -28,7 +28,8 @@ import { isTouch, setupTouch } from './touch.js';
 import { createMenu } from './menu.js';
 import { runBenchmark } from './bench.js';
 import { createAppearance } from './appearance.js';
-import { createCreator } from './creator.js';
+import { createCreator, loadLook, BASES } from './creator.js';
+import { createHeroLight, HERO_LAYER, HERO_SHADOW_LAYER } from './herolight.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from './world.js';
@@ -158,17 +159,37 @@ async function main() {
 	// the player's character (character.js); without it (failed to load), first person only
 	start.textContent = 'loading the character…';
 	const here = BASE;
+	// her own key light (herolight.js): the sun copied, with a small sharp shadow map of the world only; she casts
+	// into the sun's map from her own layers. heroLight=0: the scene's sun on her as on the rest (and its coarse
+	// shadow map, looked up half a metre toward the light: character.js)
+	let fill = null;
+	scene.traverse( ( o ) => { if ( o.isHemisphereLight ) fill = o; } );
+	const heroLight = q.get( 'heroLight' ) === '0' ? null : createHeroLight( { sun, fill } );
+	if ( heroLight ) { sun.shadow.camera.layers.enable( HERO_LAYER ); sun.shadow.camera.layers.enable( HERO_SHADOW_LAYER ); }
+	const heroLights = heroLight ? { lightsNode: heroLight.node } : {};
 	// any VRM (0.x or 1.0) can be the character: URL avatar=<name> loads models/<name>.vrm; dropping a .vrm file on
-	// the page swaps it in live
-	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : 'player';
+	// the page swaps it in live. Without it, the creator's body (BASES: the girl or the boy, with its hair part)
+	const avatar = /^[\w.-]+$/.test( q.get( 'avatar' ) ?? '' ) ? q.get( 'avatar' ) : null;
 	const toon = q.get( 'toon' ) !== '0'; // (toon=0: the character's shading as made — toonshade.js off)
-	let hero = await loadCharacter( here + 'models/' + avatar + '.vrm', renderer, { light: sun, toon } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+	const baseModel = ( name ) => {
+
+		const b = BASES[ name ] ?? BASES.girl;
+		return [ here + 'models/' + b.file + '.vrm', { hair: b.hair ? here + 'models/' + b.hair + '.vrm' : null, chest: b.chest ?? true } ];
+
+	};
+	const [ heroUrl, heroOpts ] = avatar ? [ here + 'models/' + avatar + '.vrm', {} ] : baseModel( loadLook().base );
+	let hero = await loadCharacter( heroUrl, renderer, { light: sun, toon, ...heroLights, ...heroOpts } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 	// her look (appearance.js), changed in the character creator (creator.js, B), kept in the browser
-	let creator = hero ? createCreator( { appearance: createAppearance( hero ), onClose: () => document.body.classList.remove( 'creating' ) } ) : null;
+	const creatorOpts = {
+		onClose: () => document.body.classList.remove( 'creating' ),
+		onBase: avatar ? null : ( name ) => setCharacter( ...baseModel( name ) )
+	};
+	let creator = hero ? createCreator( { appearance: createAppearance( hero ), ...creatorOpts } ) : null;
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
 	camera.rotation.order = 'YXZ';
+	if ( heroLight ) camera.layers.enable( HERO_LAYER ); // (her layer: herolight.js)
 
 	// ---------------------------------------------------------------- render targets and post
 	const W = cfg.width, H = cfg.height;
@@ -549,15 +570,15 @@ async function main() {
 	hero?.setYaw( player.yaw + Math.PI ); // (facing where the camera looks)
 	// swap the character for another VRM (a URL: a file in models/, or a dropped file's object URL); the camera
 	// fits the new one's eyes. Resolves to whether it worked
-	const setCharacter = async ( url ) => {
+	const setCharacter = async ( url, opts = {} ) => {
 
-		const next = await loadCharacter( url, renderer, { light: sun, toon } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
+		const next = await loadCharacter( url, renderer, { light: sun, toon, ...heroLights, ...opts } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 		if ( ! next ) return false;
 		const third = hero === null || thirdPerson;
 		hero?.dispose();
 		hero = next;
 		scene.add( hero.object );
-		if ( creator ) creator.setAppearance( createAppearance( hero ) ); else creator = createCreator( { appearance: createAppearance( hero ) } );
+		if ( creator ) creator.setAppearance( createAppearance( hero ) ); else creator = createCreator( { appearance: createAppearance( hero ), ...creatorOpts } );
 		EYE = hero.eyeHeight; CAM_HEIGHT = hero.eyeHeight + 0.05;
 		setView( third );
 		hero.setYaw( player.yaw + Math.PI );
@@ -924,6 +945,7 @@ async function main() {
 		world.updateTerrainShadow( renderer );
 		world.update( camera.position );
 
+		if ( heroLight && hero ) heroLight.update( hero.object.getWorldPosition( tmp ).setY( hero.object.position.y + hero.eyeHeight * 0.55 ) );
 		renderer.setRenderTarget( sceneRT );
 		renderer.setMRT( sceneMRT );
 		renderer.render( scene, camera );

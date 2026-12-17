@@ -6,27 +6,25 @@
 //   widens about it, its child bones don't inherit it, and nothing shears when the joints bend. Clothes are skinned
 //   to the same bones, so they follow. Build (arms, chest, shoulders, neck, legs), bust (the bust bones, where the
 //   model has them), waist, hips, thighs; height scales the whole model (character.js keeps her feet and eyes right).
-// - parts: the back hair shown or hidden (a mesh by material name).
+// - parts: the long hair shown or hidden (a mesh by material name; the scalp cap, HairBack, stays).
 //
-// look = { height, build, bust, waist, hips, thighs: numbers (0: as made); colours: { hair, skin, eyes, top, bottoms,
-// shoes: '#rrggbb' or null (as made) }; hide: { top, bottoms, shoes, hairBack: booleans } }
+// look = { base: 'girl' | 'boy' (creator.js BASES); height, build, bust, waist, hips, thighs: numbers (0: as made); colours: { hair, skin, eyes, top, bottoms,
+// shoes: '#rrggbb' or null (as made) }; hide: { hair: boolean } }
 
 import * as THREE from 'three/webgpu';
 import { texture, uv, vec2, vec3, vec4, max, min, mix, uniform } from 'three/tsl';
 
 export const DEFAULT_LOOK = {
-	height: 0, build: 0, bust: 0, waist: 0, hips: 0, thighs: 0,
+	base: 'girl', height: 0, build: 0, bust: 0, waist: 0, hips: 0, thighs: 0,
 	colours: { hair: null, skin: null, eyes: null, top: null, bottoms: null, shoes: null },
-	hide: { top: false, bottoms: false, shoes: false, hairBack: false }
+	hide: { hair: false }
 };
 
 // which materials each colour and part is (VRoid's material names)
 const GROUPS = {
 	hair: /_HAIR/, skin: /_SKIN|FaceMouth/, eyes: /EyeIris/, top: /Tops_/, bottoms: /Bottoms_/, shoes: /Shoes_/
 };
-// (only the back hair: VRoid deletes the body under the clothes, so a hidden top or shoes leaves a hole — clothes
-// swap when there are parts made on a whole body)
-const PARTS = { hairBack: /HairBack_/ };
+const PARTS = { hair: /(^|_)Hair_\d+_HAIR/ };
 
 export function createAppearance( hero ) {
 
@@ -97,7 +95,8 @@ export function createAppearance( hero ) {
 		[ 'leftUpperArm', 'leftLowerArm' ], [ 'rightUpperArm', 'rightLowerArm' ], [ 'leftLowerArm', 'leftHand' ], [ 'rightLowerArm', 'rightHand' ],
 		[ 'leftUpperLeg', 'leftLowerLeg' ], [ 'rightUpperLeg', 'rightLowerLeg' ], [ 'leftLowerLeg', 'leftFoot' ], [ 'rightLowerLeg', 'rightFoot' ]
 	].map( ( [ a, b ] ) => [ a, raw( a ), along( raw( a ), raw( b ) ) ] ).filter( ( [ , b ] ) => b );
-	const busts = [ 'J_Sec_L_Bust1', 'J_Sec_R_Bust1', 'J_Sec_L_Bust2', 'J_Sec_R_Bust2' ].map( named ).filter( Boolean );
+	// (none where the character has no chest bounce, hero.chest false: the boy's model has the bones too)
+	const busts = hero.chest === false ? [] : [ 'J_Sec_L_Bust1', 'J_Sec_R_Bust1', 'J_Sec_L_Bust2', 'J_Sec_R_Bust2' ].map( named ).filter( Boolean );
 	const up = new THREE.Vector3( 0, 1, 0 );
 
 	const setBody = ( look ) => {
@@ -105,7 +104,7 @@ export function createAppearance( hero ) {
 		if ( ! skeleton ) return;
 		const want = new Map(); // bone → matrix
 		const put = ( b, m ) => { if ( b ) want.set( b, want.has( b ) ? want.get( b ).multiply( m ) : m ); };
-		const B = look.build, T = look.thighs;
+		const B = look.build, T = look.thighs, bust = busts.length ? look.bust : 0;
 		for ( const [ name, b, d ] of limbs ) {
 
 			const upper = /Upper/.test( name ), leg = /Leg/.test( name );
@@ -116,13 +115,13 @@ export function createAppearance( hero ) {
 
 		}
 
-		put( raw( 'upperChest' ) ?? raw( 'chest' ), scaleMatrix( up, { x: 1 + B * 0.22, z: 1 + B * 0.14 + look.bust * 0.16 } ) ); // (a fuller bust under a loose top too)
-		put( raw( 'chest' ), scaleMatrix( up, { x: 1 + B * 0.14 + look.waist * 0.06, z: 1 + B * 0.1 + look.bust * 0.06 } ) );
+		put( raw( 'upperChest' ) ?? raw( 'chest' ), scaleMatrix( up, { x: 1 + B * 0.22, z: 1 + B * 0.14 + bust * 0.16 } ) ); // (a fuller bust under a loose top too)
+		put( raw( 'chest' ), scaleMatrix( up, { x: 1 + B * 0.14 + look.waist * 0.06, z: 1 + B * 0.1 + bust * 0.06 } ) );
 		put( raw( 'spine' ), scaleMatrix( up, { x: 1 + look.waist * 0.3 + B * 0.08, z: 1 + look.waist * 0.22 } ) );
 		// (the hips widen with the thighs: shorts and skirts hang mostly from the hip bone, the legs under them mustn't poke out)
 		put( raw( 'hips' ), scaleMatrix( up, { x: 1 + look.hips * 0.3 + B * 0.06 + T * 0.1, z: 1 + look.hips * 0.18 + B * 0.05 + T * 0.08 } ) );
 		put( raw( 'neck' ), scaleMatrix( up, { across: 1 + B * 0.3 } ) );
-		for ( const b of busts ) if ( /Bust1/.test( b.name ) ) put( b, scaleMatrix( up, { all: Math.max( 0.3, 1 + look.bust * 0.6 ) } ) );
+		for ( const b of busts ) if ( /Bust1/.test( b.name ) ) put( b, scaleMatrix( up, { all: Math.max( 0.3, 1 + bust * 0.6 ) } ) );
 		skeleton.bones.forEach( ( b, i ) => {
 
 			skeleton.boneInverses[ i ].copy( bind[ i ] );
