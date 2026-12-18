@@ -13,6 +13,12 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: con
 #help { position: fixed; right: 10px; top: 8px; color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: pre; text-align: right; }
 #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font: 18px system-ui, sans-serif; background: rgba(0,0,0,.3); cursor: pointer; }
 #start.hidden { display: none; }
+#start .loading { width: min(360px, 80vw); display: flex; flex-direction: column; gap: 10px; text-align: left; cursor: default; }
+#start .loading .what { font: 600 15px system-ui, sans-serif; color: #fffdf4; text-shadow: 0 1px 3px rgba(0,0,0,.5); }
+#start .loading .what::after { content: '…'; }
+#start .loading .bar { height: 8px; border-radius: 999px; background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.28); overflow: hidden; }
+#start .loading .bar i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #ffc23d, #ffe08a); box-shadow: 0 0 10px rgba(255, 210, 90, .6); transition: width .25s ease-out; }
+#start .loading .seed { font: 12px system-ui, sans-serif; opacity: .6; font-variant-numeric: tabular-nums; }
 /* the clock: bottom right, a pill with the sun or the moon, the time and the speed (T) */
 #clock { position: fixed; right: 18px; bottom: 16px; display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 9px;
 	border-radius: 999px; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255, 255, 255, .75); color: #fffdf4;

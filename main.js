@@ -130,10 +130,26 @@ async function main() {
 	document.body.prepend( renderer.domElement );
 	await renderer.init();
 
-	start.textContent = 'generating the world…';
+	// the loading screen: what's happening and a bar (f: 0 … 1 of the whole load; null keeps the bar where it is)
+	let loadBar = null, loadText = null;
+	const loading = ( text, f = null ) => {
+
+		if ( ! loadBar || ! start.contains( loadBar ) ) {
+
+			start.innerHTML = '<div class="loading"><div class="what"></div><div class="bar"><i></i></div><div class="seed"></div></div>';
+			loadBar = start.querySelector( '.bar i' ); loadText = start.querySelector( '.what' );
+			start.querySelector( '.seed' ).textContent = 'world seed ' + cfg.seed;
+
+		}
+
+		loadText.textContent = text;
+		if ( f != null ) loadBar.style.width = ( Math.max( 0, Math.min( 1, f ) ) * 100 ).toFixed( 1 ) + '%';
+
+	};
+	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
+	const world = await createWorld( { seed: cfg.seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.85 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose
@@ -187,7 +203,7 @@ async function main() {
 	}
 	let shadowN = 0;
 	// the player's character (character.js); without it (failed to load), first person only
-	start.textContent = 'loading the character…';
+	loading( 'loading the character', 0.9 );
 	const here = BASE;
 	// her own key light (herolight.js): the sun copied, with a small sharp shadow map of the world only; she casts
 	// into the sun's map from her own layers. heroLight=0: the scene's sun on her as on the rest (and its coarse
@@ -1072,7 +1088,7 @@ async function main() {
 	// the first seconds, the world meanwhile drawn without GPU culling: ~300 ms frames) and compile the scene's
 	// shaders in the background, for the scene pass's target and outputs (otherwise compiled in the first frames,
 	// twice — the standard pipeline's, then the meshlet pipeline's — stalling the GPU for seconds each time)
-	start.textContent = 'preparing shaders…';
+	loading( 'preparing shaders', 0.95 );
 	camera.position.set( player.x, player.y + EYE, player.z );
 	camera.rotation.set( player.pitch, player.yaw, 0 );
 	camera.updateMatrixWorld();

@@ -393,10 +393,10 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	if ( N % TILE !== 0 ) throw new Error( `cell ${ cell }: ${ WORLD } / cell must be a multiple of ${ TILE }` );
 	const pool = workerPool( seed, Math.max( 2, Math.min( 12, ( navigator.hardwareConcurrency || 4 ) - 1 ) ) );
 	await pool.ready;
-	const say = ( s ) => onProgress( s );
+	const say = ( s, f ) => onProgress( s, f ); // (f: 0 … 1 of the whole world)
 
-	const fine = await computeGrid( pool, { x0: - HALF, z0: - HALF, spacing: cell, cols: V }, ( f ) => say( `terrain ${ ( f * 100 ).toFixed( 0 ) } %` ) );
-	const coarse = await computeGrid( pool, { x0: - OHALF, z0: - OHALF, spacing: OCELL, cols: OV }, ( f ) => say( `far terrain ${ ( f * 100 ).toFixed( 0 ) } %` ) );
+	const fine = await computeGrid( pool, { x0: - HALF, z0: - HALF, spacing: cell, cols: V }, ( f ) => say( 'shaping the terrain', f * 0.4 ) );
+	const coarse = await computeGrid( pool, { x0: - OHALF, z0: - OHALF, spacing: OCELL, cols: OV }, ( f ) => say( 'shaping the far lands', 0.4 + f * 0.15 ) );
 	const tGrid = performance.now() - t0;
 
 	// ---- queries (CPU): heights as the tiles triangulate them (inner), bilinear (outer); biome weights, nearest
@@ -519,7 +519,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			if ( g === fine ) innerTiles.push( mesh );
 			scene.add( mesh );
 			terrainTris += r.I.length / 3;
-			if ( ++ tilesDone % 64 === 0 ) say( `terrain tiles and meshlets ${ tilesDone } / ${ tileTotal }` );
+			if ( ++ tilesDone % 64 === 0 ) say( 'building the ground', 0.55 + 0.45 * tilesDone / tileTotal );
 
 		} ) );
 
