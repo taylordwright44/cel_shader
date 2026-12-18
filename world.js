@@ -867,7 +867,13 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		// pines: the pack has none — built its way (pack.js: a bark trunk, branch whorls of needle-sprig cards)
 		const needles = needleMask( seed );
 		const pineColors = [ new THREE.Color( 0x2c6a3c ), new THREE.Color( 0x37763f ), new THREE.Color( 0x285c3a ) ]; // (deeper than the solid crowns': lit cards read paler)
-		[ 0, 1 ].map( ( k ) => pineTree( mulberry32( 77 + k * 5 ), 12 + k * 1.2 ) ).forEach( ( kind, k, all ) => forestKinds.push( {
+		const pines = [ 0, 1 ].map( ( k ) => pineTree( mulberry32( 77 + k * 5 ), 12 + k * 1.2 ) );
+		// (no simplification for the needle cards, as the flowers: every card is a separate island, and the
+		// simplifier's coarser levels prune whole cards — its level 2 dropped the crown's upper half, 1272 → 318
+		// triangles, at ~165 m at 1080p: the tops of the pines came and went with the distance. 1272 triangles a pine;
+		// pineLod=1 in the URL: the old levels, to compare)
+		if ( pipeline?.isMeshletDrawingPipeline && new URLSearchParams( location.search ).get( 'pineLod' ) !== '1' ) for ( const kind of pines ) { const c = createMeshlets( kind.leaves ); c.lodCount = 1; pipeline._clusters.set( kind.leaves, c ); }
+		pines.forEach( ( kind, k, all ) => forestKinds.push( {
 			name: 'conifer', list: conifer.filter( ( t, i ) => i % all.length === k ),
 			parts: [
 				{ geo: kind.wood, mat: woodM.bark },
