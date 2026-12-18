@@ -10,7 +10,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70; with csm=0)  csm=0|2|3|4 (cascaded shadows out to csmFar= m; touch 0, else 3)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 // Keys: WASD move, Shift run (×8 flying), Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
 //      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
@@ -18,9 +18,10 @@
 // V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
 
 import * as THREE from 'three/webgpu';
-import { Fn, abs, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select } from 'three/tsl';
+import { Fn, abs, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select, positionView } from 'three/tsl';
 import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
 import { createDevice } from './lib/device.js';
+import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { GodRays } from './lib/godrays.js';
 import { loadCharacter } from './character.js';
 import { BASE } from './paths.js';
@@ -155,6 +156,35 @@ async function main() {
 	// (the light moves only on the frames it's redrawn, so the shadows never slide over a stale map); shadowEvery=
 	let shadowEvery = THREE.MathUtils.clamp( Math.round( num( 'shadowEvery', touch ? 2 : 1 ) ), 1, 4 );
 	sun.shadow.autoUpdate = false;
+	// cascaded shadows (csm=2|3|4; 0: the one map above): a sharp map near the eye and coarser ones further out, each
+	// fitted to its slice of the view, out to csmFar m (default 300; the one map: 70). csmSplits= the slices' ends (m),
+	// csmSize= each map's size (default: shadow= for the nearest, half that for the rest). On by default (3) on
+	// computers: +0.7–1.0 ms GPU at 1080p on an RTX 2080 Ti (meadow / dense forest), for tree shadows out to 300 m and
+	// sharper ones nearby. Touch screens: the one map (not measured on a phone yet)
+	const csmN = THREE.MathUtils.clamp( Math.round( num( 'csm', touch ? 0 : 3 ) ), 0, 4 );
+	let csm = null;
+	if ( csmN > 0 ) {
+
+		const far = num( 'csmFar', 300 );
+		const ends = ( q.get( 'csmSplits' ) ?? ( csmN === 2 ? '40' : csmN === 3 ? '25,90' : '15,45,120' ) ).split( ',' ).map( Number );
+		const sizes = ( q.get( 'csmSize' ) ?? [ shadowSize, ...Array( csmN - 1 ).fill( shadowSize / 2 ) ].join( ',' ) ).split( ',' ).map( Number );
+		csm = new CSMShadowNode( sun, { cascades: csmN, maxFar: far, mode: 'custom', lightMargin: 250,
+			customSplitsCallback: ( n, near, f, out ) => { for ( let i = 0; i < n - 1; i ++ ) out.push( ends[ i ] / f ); out.push( 1 ); } } );
+		csm.fade = true; // (cascades blend into each other)
+		// each cascade's map: its own size, and deep enough for the margin behind it plus its slice
+		const init = csm._init.bind( csm );
+		csm._init = ( builder ) => {
+
+			init( builder );
+			csm.lights.forEach( ( l, i ) => { l.shadow.mapSize.set( sizes[ i ] ?? sizes.at( - 1 ), sizes[ i ] ?? sizes.at( - 1 ) ); l.shadow.camera.near = 1; l.shadow.camera.far = 250 + 2 * far; l.shadow.camera.updateProjectionMatrix(); } );
+
+		};
+		// past the last cascade: fade to unshadowed over its last 15 % (as the one map fades at its edge), not a line
+		const setup = csm.setup.bind( csm );
+		csm.setup = ( builder ) => mix( setup( builder ), vec4( 1 ), smoothstep( far * 0.85, far, positionView.z.negate() ) );
+		sun.shadow.shadowNode = csm;
+
+	}
 	let shadowN = 0;
 	// the player's character (character.js); without it (failed to load), first person only
 	start.textContent = 'loading the character…';
@@ -752,6 +782,7 @@ async function main() {
 		{ label: 'far trees', options: [ 'real', 'impostors' ], values: [ '0', '1' ], param: 'impostors', def: cfg.impostors ? '1' : '0' },
 		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: touch ? '0.75' : '1' },
 		{ label: 'shadow detail', options: [ '4096', '2048', '1024' ], values: [ '4096', '2048', '1024' ], param: 'shadow', def: String( shadowSize ) },
+		{ label: 'shadow distance', options: [ '70 m (one map)', '300 m (3 cascades)' ], values: [ '0', '3' ], param: 'csm', def: touch ? '0' : '3' },
 		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
 		{ heading: 'character' },
 		{ label: 'look', action: () => toggleCreator(), text: 'edit (B)' },
@@ -941,7 +972,7 @@ async function main() {
 		uFlare.value = flareOn ? day * sunVis * Math.min( 1, uSunCol.value.g * 1.4 ) : 0;
 		const centre = front ? 1 - THREE.MathUtils.smoothstep( Math.hypot( tmp.x * W / H, tmp.y ), 0.1, 1.3 ) : 0;
 		uGlare.value += ( day * sunVis * centre - uGlare.value ) * 0.12;
-		if ( shadowN ++ % shadowEvery === 0 ) { placeSun( camera.position ); sun.shadow.needsUpdate = true; }
+		if ( shadowN ++ % shadowEvery === 0 ) { placeSun( camera.position ); sun.shadow.needsUpdate = true; if ( csm ) for ( const l of csm.lights ) l.shadow.needsUpdate = true; }
 		world.updateTerrainShadow( renderer );
 		world.update( camera.position );
 
@@ -1057,7 +1088,7 @@ async function main() {
 	start.textContent = touch ? 'tap to play' : 'click to walk';
 
 	frame();
-	window.__forest = { get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
+	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );
 
